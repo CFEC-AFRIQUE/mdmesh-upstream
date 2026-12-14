@@ -1,0 +1,46 @@
+name: Sync upstream MDMesh
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Mirror all branches and tags from MDMesh-app/MDMesh
+        run: |
+          git remote add upstream https://github.com/MDMesh-app/MDMesh.git
+          git fetch upstream --tags --prune
+          for b in $(git for-each-ref --format='%(refname:short)' refs/remotes/upstream/ | grep -v '\->'); do
+            name=${b#upstream/}
+            git push origin "refs/remotes/upstream/$b:refs/heads/$name"
+          done
+          git push origin --tags
+
+      - name: Create a GitHub Release for each new upstream tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for tag in $(git for-each-ref --format='%(refname:short)' refs/tags); do
+            if ! gh release view "$tag" >/dev/null 2>&1; then
+              gh release create "$tag" --title "$tag" \
+                --notes "Synchronise automatiquement depuis MDMesh-app/MDMesh. Declenche le build cfec-afrique/mdmesh-cfec."
+            fi
+          done
+
+      - name: Notify mdmesh-cfec of a release sync
+        env:
+          GH_TOKEN: ${{ secrets.MDMESH_CFEC_DISPATCH_TOKEN }}
+        if: env.GH_TOKEN != ''
+        run: |
+          gh api repos/cfec-afrique/mdmesh-cfec/dispatches \
+            -f event_type=upstream-synced
