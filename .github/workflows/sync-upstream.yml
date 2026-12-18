@@ -1,5 +1,11 @@
 name: Sync upstream MDMesh
 
+# Fusionne chaque jour le `main` de MDMesh-app/MDMesh dans notre `main`.
+# On ne recopie plus toutes les branches de travail amont (170+ branches
+# inutiles ici) : seulement `main`, sous `upstream-main`, et les tags.
+# En cas de conflit, rien n'est force : une PR `upstream-main` -> `main`
+# est ouverte pour une resolution humaine.
+
 on:
   schedule:
     - cron: "17 5 * * *"
@@ -7,40 +13,71 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
 
 jobs:
   sync:
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: main
           fetch-depth: 0
 
-      - name: Mirror all branches and tags from MDMesh-app/MDMesh
+      - name: Recuperer main et les tags de MDMesh
         run: |
           git remote add upstream https://github.com/MDMesh-app/MDMesh.git
-          git fetch upstream --tags --prune
-          for b in $(git for-each-ref --format='%(refname:short)' refs/remotes/upstream/ | grep -v '\->'); do
-            name=${b#upstream/}
-            git push origin "refs/remotes/upstream/$b:refs/heads/$name"
-          done
+          git fetch upstream main --tags --no-recurse-submodules
+          # Copie de reference de leur main, visible pour comparer.
+          git push --force origin refs/remotes/upstream/main:refs/heads/upstream-main
           git push origin --tags
 
-      - name: Create a GitHub Release for each new upstream tag
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Fusionner upstream/main dans main
+        id: merge
+        run: |
+          git config user.name "cfec-sync-bot"
+          git config user.email "cfec-sync-bot@users.noreply.github.com"
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "Deja a jour avec MDMesh."
+            echo "result=uptodate" >> "$GITHUB_OUTPUT"
+          elif git merge --no-edit upstream/main -m "chore(sync): fusion de MDMesh-app/MDMesh main"; then
+            git push origin HEAD:main
+            echo "result=merged" >> "$GITHUB_OUTPUT"
+          else
+            git merge --abort
+            echo "result=conflict" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Conflit -> PR pour resolution humaine
+        if: steps.merge.outputs.result == 'conflict'
+        run: |
+          if [ -z "$(gh pr list --head upstream-main --base main --state open --json number -q '.[].number')" ]; then
+            gh pr create --head upstream-main --base main \
+              --title "Sync MDMesh : conflit a resoudre" \
+              --body "La fusion automatique de MDMesh-app/MDMesh main a echoue sur un conflit. Resoudre puis fusionner cette PR."
+          fi
+          echo "::warning::Conflit de fusion avec MDMesh : PR ouverte."
+
+      - name: Creer une Release GitHub pour chaque nouveau tag amont
         run: |
           for tag in $(git for-each-ref --format='%(refname:short)' refs/tags); do
             if ! gh release view "$tag" >/dev/null 2>&1; then
-              gh release create "$tag" --title "$tag" \
+              gh release create "$tag" --verify-tag --title "$tag" \
                 --notes "Synchronise automatiquement depuis MDMesh-app/MDMesh. Declenche le build cfec-afrique/mdmesh-cfec."
             fi
           done
 
-      - name: Notify mdmesh-cfec of a release sync
+      - name: Prevenir mdmesh-cfec
+        if: steps.merge.outputs.result == 'merged'
         env:
           GH_TOKEN: ${{ secrets.MDMESH_CFEC_DISPATCH_TOKEN }}
-        if: env.GH_TOKEN != ''
         run: |
-          gh api repos/cfec-afrique/mdmesh-cfec/dispatches \
-            -f event_type=upstream-synced
+          if [ -n "$GH_TOKEN" ]; then
+            gh api repos/cfec-afrique/mdmesh-cfec/dispatches -f event_type=upstream-synced
+          fi
