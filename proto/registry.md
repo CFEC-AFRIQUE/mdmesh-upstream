@@ -16,7 +16,7 @@ Advertised only when the device has a working strategy for it (`CapabilityRegist
 | key | meaning | min SDK | notes |
 |-----|---------|---------|-------|
 | `wifi` | lock/allow the Wi-Fi settings | 24 | `false` = `DISALLOW_CONFIG_WIFI`. Does **not** switch the radio; see `wifiRadio`. From agent 0.7.0, a `config.apply` that omits the key lifts a block when the last saved or delivered document managed the key; a `policy.apply` block on a key no document manages stays. Older agents keep the block, so send `true` to lift. |
-| `wifiRadio` | switch the Wi-Fi radio on/off | 24 | 1.4. `WifiManager.setWifiEnabled` (Device Owner is exempt from the API 29 restriction). Off is deferred (outcome `deferred: <reason>`, does not block the document) while Wi-Fi is the only validated non-VPN network, and only tried again on the next config.apply or boot re-apply (a configuration change, reboot or agent update), so devices whose OEM drops mobile data while Wi-Fi is connected never apply it; on API 33+ off also adds `DISALLOW_CHANGE_WIFI_STATE`, on lifts it, and so does the key becoming unmanaged (radio left as is). Self-heal: if no check-in reaches the server for 30 minutes after Off turned Wi-Fi off (checked on the agent heartbeat), the agent turns Wi-Fi back on, lifts the restriction and holds Wi-Fi on until a document with a revision other than the last delivered one arrives (Off reports `deferred: no connection to the server ...`). It then reports `appliedConfigRevision` = 64 zeros, which matches no configuration, so the server re-sends config.apply after its normal backoff. Device Owner only. |
+| `wifiRadio` | switch the Wi-Fi radio on/off | 24 | 1.4. `WifiManager.setWifiEnabled` (Device Owner is exempt from the API 29 restriction). Off is deferred (outcome `deferred: <reason>`, does not block the document) while Wi-Fi is the only validated non-VPN network, and only tried again on the next config.apply or boot re-apply (a configuration change, reboot or agent update), so devices whose OEM drops mobile data while Wi-Fi is connected never apply it; on API 33 or later off also adds `DISALLOW_CHANGE_WIFI_STATE`, on lifts it, and so does the key becoming unmanaged (radio left as is). Self-heal: if no check-in reaches the server for 30 minutes after Off turned Wi-Fi off (checked on the agent heartbeat), the agent turns Wi-Fi back on, lifts the restriction and holds Wi-Fi on until a document with a revision other than the last delivered one arrives (Off reports `deferred: no connection to the server ...`). It then reports `appliedConfigRevision` = 64 zeros, which matches no configuration, so the server re-sends config.apply after its normal backoff. Device Owner only. |
 | `bluetooth` | toggle/lock Bluetooth | 26 | `false` = `DISALLOW_BLUETOOTH`. From agent 0.7.0, a `config.apply` that omits the key lifts a block when the last saved or delivered document managed the key; a `policy.apply` block on a key no document manages stays. Older agents keep the block, so send `true` to lift. Either value can report `deferred: <reason>`: `true` when another admin or the system still blocks Bluetooth, `false` when Android didn't record the block. BLUETOOTH_SCAN auto-grant fails if target app targetSdk<=30 |
 | `usbStorage` | block USB mass storage | 24 | `false` = `DISALLOW_USB_FILE_TRANSFER` + `DISALLOW_MOUNT_PHYSICAL_MEDIA`. From agent 0.7.0, a `config.apply` that omits the key lifts a block when the last saved or delivered document managed the key; a `policy.apply` block on a key no document manages stays. Older agents keep the block, so send `true` to lift. Either value can report `deferred: <reason>`: `true` when another admin or the system still blocks USB storage, `false` when Android didn't record the block. |
 | `camera` | allow/block all camera access | 24 | `false` disables every camera for the managed user; `true` restores access. From agent 0.5.0, omitting the key after a block also restores access; older agents keep a prior block, so send `true` (Allow) to lift it. Device Owner only. |
@@ -24,8 +24,9 @@ Advertised only when the device has a working strategy for it (`CapabilityRegist
 | `screenshots` | disable screenshots | 24 | `false` = `DevicePolicyManager.setScreenCaptureDisabled(true)`. From agent 0.7.0, a `config.apply` that omits the key lifts a block when the last saved or delivered document managed the key; a `policy.apply` block on a key no document manages stays. Older agents keep the block, so send `true` to lift. |
 | `factoryReset` | block/restore the user-initiated factory reset | 24 | `UserManager.DISALLOW_FACTORY_RESET`; Device Owner only; does **not** cover a wipe from recovery mode or fastboot. `device.wipe` lifts it first, since some vendor recoveries enforce it (#222). Not to be confused with `factoryResetProtection` below. From agent 0.7.0, a `config.apply` that omits the key lifts a block when the last saved or delivered document managed the key; a `policy.apply` block on a key no document manages stays. Older agents keep the block, so send `true` to lift. In kiosk the lift waits until kiosk ends, like `true`. |
 | `safeBoot` | block/restore rebooting into Safe Mode | 24 | `UserManager.DISALLOW_SAFE_BOOT` (API 23); Device Owner only. Closes the Safe-Mode escape from a kiosk. From agent 0.3.7 the kiosk also blocks Safe Mode itself while in kiosk unless the configuration sends `true`, and every `config.apply` re-checks it last, so a block nothing asks for is lifted (a `policy.apply` block lasts until the next `config.apply`, which includes the re-apply at boot). |
-| `gps` | legacy location toggle | 24 | Planned: not advertised. Use `locationServices` for the modern Android Location-services policy. |
-| `mobileData` | mobile data toggle | 24 | Planned: not advertised yet. |
+| `modifyAccounts` | block/allow adding and removing accounts | 24 | 1.13. `false` = `DISALLOW_MODIFY_ACCOUNTS`; Device Owner only. Accounts already on the device stay, and an installed authenticator can still add accounts itself. A `config.apply` that omits the key lifts a block when the last saved or delivered document managed the key; a `policy.apply` block on a key no document manages stays. Either value can report `deferred: <reason>`: `true` when another admin or the system still blocks account changes, `false` when Android didn't record the block. |
+| `gps` | legacy location toggle | 24 | Not planned: the legacy launcher only asked the user to turn location on or off. Use `locationServices`, which switches Android Location services. |
+| `mobileData` | mobile data toggle | 24 | Not planned: the legacy launcher only asked the user to turn mobile data on or off, and a device owner can't switch it. |
 | `kioskLockTask` | COSU lock-task kiosk | 24 | Planned: not advertised; kiosk commands are ungated (see below). |
 | `passwordComplexity` | password policy | 31 | Planned: not advertised yet. setRequiredPasswordComplexity (setPasswordQuality deprecated @26) |
 | `systemUpdatePolicy` | OS update windows | 24 | Planned: not advertised yet. |
@@ -51,7 +52,7 @@ with a protocol bump, a capability token and a per-section outcome, in the relea
 | `silentUninstall` | silent uninstall | Planned: not advertised yet. |
 | `splitApk` | split/.xapk install | Planned key: not advertised; `app.install` already takes split `parts`. |
 | `fdroidCatalog` | can pull from an F-Droid repo | Planned: not advertised yet. |
-| `runtimePermissions` | per-app runtime permission grant, denial, and release | 1.7. Device Owner and API 23+. The optional `config.apply.appPermissions` section is sent only to agents advertising `app.runtimePermissions`; omission is legacy/no management and an empty array releases MDMesh overrides. |
+| `runtimePermissions` | per-app runtime permission grant, denial, and release | 1.7. Device Owner and API 23 or later. The optional `config.apply.appPermissions` section is sent only to agents advertising `app.runtimePermissions`; omission is legacy/no management and an empty array releases MDMesh overrides. |
 
 ### remoteControl
 Advertised as an object (`tier`, `screenCapture`, `inputInjection`, `transport`). See README. The agent
@@ -119,3 +120,15 @@ can arrive first or alone. Agents must not rely on the order: each command stand
 | `remote.stopSession` | — | `{ sessionId }`. Planned: no agent handler yet. |
 
 Per-type payload JSON Schemas go in `proto/payloads/` as the registry grows.
+
+## Provisioning admin-extras keys
+
+Read by the agent from the QR's (or NFC's) `PROVISIONING_ADMIN_EXTRAS_BUNDLE`, before it first reaches the server.
+The same rules as the rest of the contract: a key is never renamed, removed or repurposed, new keys are optional, and
+an agent ignores a key it doesn't know. Values are strings; a list is comma-separated.
+
+| key | meaning | first agent | min SDK |
+|-----|---------|-------------|---------|
+| `com.mdmesh.ENROLL_TOKEN` | the enrollment code | 0.1.0 | 24 |
+| `com.mdmesh.SERVER_URL` | the server the agent enrolls with | 0.1.0 | 24 |
+| `com.mdmesh.HIDE_PACKAGES` | system apps to hide during setup (`EnrollmentHiddenApps`); absent ones and those setup needs are left out | 0.7.0 | 31 |

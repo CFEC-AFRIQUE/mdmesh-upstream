@@ -28,7 +28,7 @@ import { getEvents, type DeviceEvent } from '../api/events';
 import { listLocations, type LocationFix } from '../api/deviceLocations';
 import { getConfiguration, getConfigurationApps, type ConfigApp, type Configuration } from '../api/configurations';
 import { listApplications, type Application } from '../api/applications';
-import { ApiError } from '../api/client';
+import { isUnreachable } from '../api/client';
 import { fmtDateTime } from '../ui/format';
 import { paths } from '../routes';
 import {
@@ -201,7 +201,7 @@ function DeviceName({
         />
         <div className="v2-device-rename__actions">
           <Button type="submit" variant="primary" size="md" disabled={saving}>
-            {saving ? 'Saving…' : 'Save'}
+            {saving ? 'Saving' : 'Save'}
           </Button>
           <Button size="md" disabled={saving} onClick={cancel}>
             Cancel
@@ -380,7 +380,7 @@ export function DeviceDetailPage() {
         ),
         searchDevices({ value: id, pageSize: 100 }),
       ]);
-      if (!lookupResult.ok && lookupResult.e instanceof ApiError && lookupResult.e.httpStatus === 0) throw lookupResult.e;
+      if (!lookupResult.ok && isUnreachable(lookupResult.e)) throw lookupResult.e;
       const exact = lookupResult.ok ? lookupResult.d : null;
       const row = (res.devices?.items ?? []).find((d) => d.number === id);
       let found: DeviceView | null = row && (!exact || exact.id === row.id) ? row : exact ?? row ?? null;
@@ -412,7 +412,7 @@ export function DeviceDetailPage() {
     } catch (err) {
       if (!current()) return;
       setDevice(null);
-      if (err instanceof ApiError && err.httpStatus === 0) setError('Cannot reach the server.');
+      if (isUnreachable(err)) setError(apiErrorText(err));
       else setError('Failed to load device.');
     } finally {
       if (current() && !redirected) setLoading(false);
@@ -654,10 +654,9 @@ export function DeviceDetailPage() {
   }, [ds?.powerMode, powerRequested]);
 
   /* ---- document title ---- */
-  // A device that can't be shown still names the page (2.4.2).
-  const docName = device ? device.description || device.number : error ? `Device ${id}` : null;
+  // A device still loading, or one that can't be shown, still names the page (2.4.2).
+  const docName = device ? device.description || device.number : `Device ${id}`;
   useEffect(() => {
-    if (!docName) return;
     const prev = document.title;
     document.title = `${docName} · MDMesh`;
     return () => {
@@ -670,9 +669,9 @@ export function DeviceDetailPage() {
     if (!number) return;
     setBusy(true);
     try {
-      const { connected } = await forceSync(number);
+      const { connected, powerMode } = await forceSync(number);
       refresh();
-      if (connected === false) toast.push('warn', ...notConnected(number, 'sync'));
+      if (connected === false) toast.push('warn', ...notConnected(intl, number, 'sync', powerMode));
       else toast.push('ok', 'Sync requested', '');
     } catch (e) {
       toast.push('err', 'Sync failed', apiErrorText(e));
@@ -690,7 +689,7 @@ export function DeviceDetailPage() {
     if (!number) return;
     setBusy(true);
     try {
-      const { result, connected } = await retryConfigApply(number);
+      const { result, connected, powerMode } = await retryConfigApply(number);
       refresh();
       if (result === 'inSync') toast.push('ok', 'Already applied', 'The device has the current configuration.');
       else if (result === 'unsupported' || result === 'noConfiguration')
@@ -699,7 +698,7 @@ export function DeviceDetailPage() {
         toast.push('warn', intl.formatMessage(retryMessages.notSent), intl.formatMessage(retryMessages.appPermissionsUnsupported));
       else if (result === 'buildFailed')
         toast.push('err', intl.formatMessage(retryMessages.notSent), intl.formatMessage(retryMessages.buildFailed));
-      else if (connected === false) toast.push('warn', ...notConnected(number, 'command'));
+      else if (connected === false) toast.push('warn', ...notConnected(intl, number, 'command', powerMode));
       else toast.push('ok', 'Configuration sent again', result === 'alreadyQueued' ? 'It was already on its way; the device was woken.' : '');
     } catch (e) {
       toast.push('err', 'Retry failed', commandErrorText(e));
@@ -747,7 +746,7 @@ export function DeviceDetailPage() {
         else toast.push('ok', `${label} queued`, cmdId ? `Command ${cmdId}` : '');
         onQueued?.(res?.id);
         const nudge = await forceSync(number).catch(() => undefined); // nudge the device
-        if (nudge?.connected === false) toast.push('warn', ...notConnected(number, 'command'));
+        if (nudge?.connected === false) toast.push('warn', ...notConnected(intl, number, 'command', nudge.powerMode));
         refresh();
         return true;
       } catch (e) {
@@ -908,7 +907,7 @@ export function DeviceDetailPage() {
       ),
     };
   } else if (!kiosk) {
-    kioskReturn = { offered: true, disabled: true, onReturn: openReturn, hint: `Loading the kiosk that ${cfgMid} defines…` };
+    kioskReturn = { offered: true, disabled: true, onReturn: openReturn, hint: `Loading the kiosk that ${cfgMid} defines` };
   } else if (kiosk.apps.length === 0) {
     kioskReturn = {
       offered: true,
@@ -929,19 +928,26 @@ export function DeviceDetailPage() {
     void forceSync(number) // nudge the device
       .catch(() => undefined)
       .then((nudge) => {
-        if (nudge?.connected === false) toast.push('warn', ...notConnected(number, 'command'));
+        if (nudge?.connected === false) toast.push('warn', ...notConnected(intl, number, 'command', nudge.powerMode));
         refresh();
       });
   }
 
   /* ---- states without a device ---- */
+  // The page has its h1 while it loads and when the device can’t be shown, as once it has loaded.
+  const placeholderHead = (
+    <>
+      <Breadcrumb items={[{ label: 'Devices', to: paths.devices }, { label: id, mono: true }]} />
+      <h1 className="v2-visually-hidden">Device {id}</h1>
+    </>
+  );
   if (loading) {
     return (
       <>
-        <Breadcrumb items={[{ label: 'Devices', to: paths.devices }, { label: id, mono: true }]} />
+        {placeholderHead}
         {/* The page's own shape at its own size, so nothing moves when the device arrives. */}
         <div className="v2-device-cols" role="status" aria-busy="true">
-          <span className="v2-visually-hidden">Loading device…</span>
+          <span className="v2-visually-hidden">Loading device</span>
           <Card className="v2-device-id">
             <Skeleton width="60%" />
             <Skeleton width="80%" height="var(--lh-page)" />
@@ -965,8 +971,7 @@ export function DeviceDetailPage() {
   if (!device) {
     return (
       <>
-        <Breadcrumb items={[{ label: 'Devices', to: paths.devices }, { label: id, mono: true }]} />
-        <h1 className="v2-visually-hidden">Device {id}</h1>
+        {placeholderHead}
         {error && error !== 'Device not found.' ? (
           <ErrorState
             thing="this device"
@@ -1005,7 +1010,8 @@ export function DeviceDetailPage() {
 
   const statusItems: KeyValueItem[] = [
     { key: 'battery', label: 'Battery', value: batteryText },
-    { key: 'screen', label: 'Screen', value: ds ? (ds.locked ? 'Locked' : 'Unlocked') : DASH },
+    // The telemetry's screenOn, as of the last check-in: the compact state's `locked` is always false (#373).
+    { key: 'screen', label: 'Screen', value: dyn.screenOn === true ? 'On' : dyn.screenOn === false ? 'Off' : DASH },
     { key: 'kiosk', label: 'Kiosk', value: kioskText },
     { key: 'conn', label: 'Connection', value: connection },
   ];
@@ -1248,14 +1254,15 @@ export function DeviceDetailPage() {
                 variant="primary"
                 icon={<IconSync />}
                 className="v2-device-id__sync"
-                disabled={busy || wiped}
+                disabled={wiped}
+                pending={busy}
                 onClick={() => void syncNow()}
               >
                 Sync now
               </Button>
               <div className="v2-device-id__more">
                 <Tooltip content={TEMPLATE.lock.description}>
-                  <Button icon={<IconLock />} disabled={busy || wiped} onClick={() => runAction(TEMPLATE.lock)}>
+                  <Button icon={<IconLock />} disabled={wiped} pending={busy} onClick={() => runAction(TEMPLATE.lock)}>
                     Lock
                   </Button>
                 </Tooltip>
@@ -1263,6 +1270,7 @@ export function DeviceDetailPage() {
                 <Menu
                   label="More actions"
                   iconSize="md"
+                  iconFilled
                   disabled={wiped}
                   items={[
                     // While a command is sending, only the commands wait: All actions is navigation.

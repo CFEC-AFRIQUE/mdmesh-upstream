@@ -2,12 +2,15 @@ package com.mdmesh.core.sync
 
 import com.mdmesh.core.store.DeviceIdentity
 import com.mdmesh.core.transport.TransportManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
@@ -17,7 +20,9 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Test
+import java.io.IOException
 
 /** The wake socket follows the saved credentials, through the real [TransportManager] over fake sockets. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -44,7 +49,9 @@ class CredentialsFollowerTest {
 
     /** The saved credentials, set directly. */
     private class Saved(var id: String? = null, var secret: String? = null) : DeviceIdentity {
-        override suspend fun current() = id
+        /** Thrown by every read while set, as a store that can't be read does. */
+        var failure: Exception? = null
+        override suspend fun current() = failure?.let { throw it } ?: id
         override suspend fun secret() = secret
         override suspend fun saveCredentials(id: String, secret: String?) { this.id = id; this.secret = secret }
     }
@@ -54,6 +61,8 @@ class CredentialsFollowerTest {
     private val saved = Saved()
     private val successes = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private var hot = true
+    /** The power mode [hot] reads, as PowerModeStore.mode gives it. */
+    private val mode = MutableStateFlow("adaptive")
     private val transport = TransportManager(
         sockets = sockets,
         baseUrl = { "https://mdm.example" },
@@ -61,7 +70,8 @@ class CredentialsFollowerTest {
         env = TransportManager.Env(clock = { scope.currentTime }),
     )
 
-    private fun follower() = CredentialsFollower(scope, successes, saved, transport, hot = { hot }, onWake = {})
+    private fun follower() =
+        CredentialsFollower(scope, successes, saved, transport, hot = { hot }, powerMode = mode, onWake = {})
 
     /** What the service's start does after its first sync. */
     private fun CredentialsFollower.loadAndReevaluate() {
@@ -161,7 +171,8 @@ class CredentialsFollowerTest {
         // reevaluate() when it ends, which can be after onDestroy stopped the transport.
         saved.id = "dev-1"; saved.secret = "sek"
         val service = CoroutineScope(scope.coroutineContext + Job(scope.coroutineContext[Job]))
-        val follower = CredentialsFollower(service, successes, saved, transport, hot = { hot }, onWake = {})
+        val follower =
+            CredentialsFollower(service, successes, saved, transport, hot = { hot }, powerMode = mode, onWake = {})
         service.launch { follower.load(); follower.reevaluate() }
         scope.runCurrent()
         assertEquals(listOf("sek"), sockets.live)
@@ -174,5 +185,62 @@ class CredentialsFollowerTest {
         scope.runCurrent()
         assertEquals(emptyList<String?>(), sockets.live)
         assertEquals(1, sockets.opened.size)
+    }
+
+    @Test
+    fun `a power mode change opens or drops the socket at once, without a screen or charger event`() {
+        // A pocketed Battery-saver phone: no socket. A check-in delivers Always-on (a command or a configuration), and
+        // its success was recorded before the command ran, so only the mode itself can tell the socket.
+        saved.id = "dev-1"; saved.secret = "sek"
+        hot = false
+        follower().loadAndReevaluate()
+        assertEquals(emptyList<String?>(), sockets.live)
+
+        hot = true
+        mode.value = "alwaysOn"
+        scope.runCurrent()
+        assertEquals(listOf("sek"), sockets.live)
+
+        hot = false
+        mode.value = "adaptive"
+        scope.runCurrent()
+        assertEquals(emptyList<String?>(), sockets.live)
+    }
+
+    @Test
+    fun `credentials that can't be read end nothing, and are picked up once they can be`() {
+        saved.id = "dev-1"; saved.secret = "sek"
+        saved.failure = IOException("storage error")
+        val follower = follower()
+        follower.loadAndReevaluate() // the service's start, then the re-read without credentials
+        checkInSucceeds()
+        assertNull(follower.current)
+        assertEquals(0, sockets.opened.size)
+
+        saved.failure = null
+        checkInSucceeds()
+        assertEquals(listOf("sek"), sockets.live)
+    }
+
+    @Test
+    fun `credentials that can't be read any more leave the held ones and their socket`() {
+        saved.id = "dev-1"; saved.secret = "sek"
+        val follower = follower()
+        follower.loadAndReevaluate()
+
+        saved.failure = IOException("storage error")
+        follower.loadAndReevaluate()
+        checkInSucceeds()
+
+        assertEquals(Credentials("dev-1", "sek"), follower.current)
+        assertEquals(listOf("sek"), sockets.live)
+        assertEquals(1, sockets.opened.size)
+    }
+
+    @Test
+    fun `a read that is cancelled stays cancelled`() {
+        saved.failure = CancellationException("stopped")
+        val follower = follower()
+        assertThrows(CancellationException::class.java) { runBlocking { follower.load() } }
     }
 }
