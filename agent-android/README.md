@@ -2,7 +2,7 @@
 
 A new, self-hosted **custom DPC** (Device Owner) Android MDM agent, with some parts ported from
 the upstream project's agent (see [NOTICE](../NOTICE)).
-Modern Kotlin: coroutines/Flow, Hilt, Room, DataStore, WorkManager,
+Modern Kotlin: coroutines/Flow, Hilt, DataStore, WorkManager,
 kotlinx.serialization + Retrofit.
 
 - `applicationId` / base namespace: `com.mdmesh.agent`
@@ -18,7 +18,7 @@ kotlinx.serialization + Retrofit.
 | Module | Type | Responsibility |
 |--------|------|----------------|
 | `:proto` | Kotlin/JVM lib | `@Serializable` wire contract mirroring `../proto/` (`CapabilityMatrix`, `CommandEnvelope`, `CommandResult`, `ProtocolJson`). No Android deps. |
-| `:policy` | android-lib | **Capability-abstraction layer.** `DeviceControl`, `PolicyStrategy`, SDK-gated `WifiPolicy` (modern/legacy strategies + factory), `CapabilityRegistry`. All `DevicePolicyManager` calls stay behind interfaces. |
+| `:policy` | android-lib | **Capability-abstraction layer.** `DeviceControl`, `PolicyStrategy`, SDK-gated `WifiPolicy` (modern/legacy strategies + factory), `CapabilityRegistry`. |
 | `:core` | android-lib | Sync/check-in: Retrofit `MdmApi`, `CapabilityCollector`, `CommandDispatcher` (+ handlers), `DeviceIdStore` (DataStore), `CheckInCoordinator`/`CheckInWorker`. Base URL from the enrollment QR (`com.mdmesh.SERVER_URL`, kept in `ServerConfigStore`); `BuildConfig.MDM_BASE_URL` is the fallback for ADB enrollment. |
 | `:devicepolicy` | android-lib | `DpmWrites`: the `DevicePolicyManager` writes `:policy` and `:kiosk` share, which skip a value already set on verified API levels. Depends on no other module. |
 | `:kiosk` | android-lib | COSU lock-task: `KioskController`, its real impl `LockTaskKioskController` (+ `StubKioskController`), `CrashLoopGuard`, `ExitPinGate`. |
@@ -30,7 +30,7 @@ kotlinx.serialization + Retrofit.
 
 Android is a permanent version treadmill — every OS release adds, removes, or
 restricts a policy API. Rather than scatter `Build.VERSION.SDK_INT` branches through
-feature code, each policy area defines an interface (`WifiPolicy`) with multiple
+feature code, each policy directory defines an interface (`WifiPolicy`) with one or more
 `PolicyStrategy` implementations; a factory picks the supported one **once**. The
 `CapabilityRegistry` reports only the keys that have a working strategy, and that
 set becomes the `capabilities` advertised in the `CapabilityMatrix`. The server is
@@ -56,7 +56,7 @@ to the same server without special-casing. Unknown command types degrade to
 
 ```bash
 ./gradlew assembleDebug                                      # app/build/outputs/apk/debug/app-debug.apk
-./gradlew detekt assembleDebug lintDebug testDebugUnitTest assembleDebugAndroidTest :proto:test   # what CI runs (T0)
+./gradlew detekt detektDebug assembleDebug lintDebug testDebugUnitTest assembleDebugAndroidTest :proto:test   # what CI runs (T0)
 ```
 
 > The Gradle wrapper is committed (`gradlew`, `gradlew.bat`, `gradle/wrapper/gradle-wrapper.jar`
@@ -148,6 +148,35 @@ ADB loop above is for the dev inner loop only.
 
 A configuration's kiosk waits for the setup wizard's remaining pages, capped (`UserSetup`, `SetupWait`); see
 [KIOSK.md](../docs/KIOSK.md#set-up-a-kiosk).
+
+Pages an OEM adds can be skipped instead, on Android 12 and later. The QR's admin extras bundle may name system apps
+to hide, comma-separated, under `com.mdmesh.HIDE_PACKAGES`; the agent hides them in `ADMIN_POLICY_COMPLIANCE`, before
+the wizard reaches their pages. On a Lenovo tablet, `com.tblenovo.setup,com.aura.oobe.lenovo` removes the
+navigation-mode and "setup complete" pages and the app promoter shown after setup. Hidden apps are not uninstalled, but
+they stay hidden: only a factory reset brings them back. See `EnrollmentHiddenApps`. The one exception is a launcher:
+if, once setup is complete, no other system launcher is on (one left at enrollment may turn itself off after setup),
+the agent shows the launchers it hid again, at the next process start or heartbeat, and the device's activity says
+"Hidden launchers shown again" (`HomeRecovery`). The agent's own kiosk HOME doesn't count as a launcher left, so this
+happens while a kiosk runs too: the kiosk stays on screen, and leaving it lands on that launcher. Apps the device
+doesn't have are left out, and so are those setup needs (`EssentialPackages`: the setup wizard, keyboards, Settings,
+provisioning, the package installer, permission controller and verifier, core system apps, device admins and the agent).
+A launcher is hidden only if another system launcher that is on now is left, not counting the wizard's, the agent's,
+Settings' FallbackHome or any listed app, and only on a device whose setup wizard Android can name (`SETUP_WIZARD`). An
+app the agent keeps, or that Android didn't hide, shows on the device's activity as "Apps not hidden at enrollment",
+with why. When nothing is left to hide, the agent does nothing else. Only the Device Owner's user is affected.
+
+Hiding an OEM's setup app can make the setup wizard crash when it next loads that app's part of its script. Closed, the
+wizard restarts on its short provisioned path and finishes, skipping the remaining pages, Google's included. So that no
+"has stopped" dialog waits for the person enrolling, the agent sets `DISALLOW_SYSTEM_ERROR_DIALOGS` before it hides
+anything. It lifts it after setup completes (seen after the last restart, or at the next 10-minute heartbeat), after 30
+minutes or the third reboot if setup never does, or at once if nothing could be hidden (`SetupQuiet`). Each crash only
+closes the wizard's top page, though, and it reopens its history back to the QR scanner. So the agent then restarts the
+wizard from scratch, opening its entry in a new task that replaces its own, which sends it down its short path to its
+exit, repeated a few times while an app is hidden and setup is not complete (`SetupWizardRestart`). The agent keeps
+where it is in that sequence, so after a process death it goes on at the next process start, with the restarts left and
+within the same 30-minute cap. Never by hiding the wizard's package: Android then treats it as uninstalled and deletes
+the Wi-Fi networks it saved, the setup Wi-Fi included. The restart has been seen working on a Lenovo TB311XU (Android
+16) only.
 
 The kiosk launcher waits on its splash for a pinned app that a running check-in batch is installing
 (`PendingInstalls`, from the batch's start until that install ends) and opens it when it lands. A pinned app that

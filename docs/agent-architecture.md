@@ -13,7 +13,7 @@ bug. We keep the design, drop the implementation:
 - **Modernize:** `AsyncTask` recursion → one `suspend` loop that `suspendCancellableCoroutine`s on
   each session's result; `HttpURLConnection` → OkHttp; result receiver → **manifest-registered**,
   explicit-intent, `FLAG_IMMUTABLE`, `RECEIVER_NOT_EXPORTED`; add `setInstallReason(POLICY)` and
-  `setRequireUserAction(NOT_REQUIRED)` (API 31+).
+  `setRequireUserAction(NOT_REQUIRED)` (API 31 or later).
 
 ## Kiosk / COSU — BUILD-NEW (the upstream open-source agent has no real kiosk)
 OSS only has an overlay hack; the COSU engine is stubbed in `ProUtils`. We build it the native way:
@@ -72,13 +72,13 @@ it. It asks first, says so when that kiosk has no exit on the device, enters onl
 finishes the entry even if the screen goes away (a rotation); once in kiosk it queues a check-in. A newer delivered kiosk-off configuration removes the option even if another policy failed; a remote
 `kiosk.exit` leaves it available while the configuration still enables kiosk.
 
-**The 26 enforced fields**
+**The 27 enforced fields**
 
 | Area | Fields |
 |------|--------|
 | Kiosk | `mainAppId`, `kioskMode`, `kioskExit`, `kioskHome`, `kioskRecents`, `kioskNotifications`, `kioskSystemInfo`, `kioskKeyguard`, `kioskLockButtons`, `kioskLockVolume`, `password` (exit PIN: 6 to 12 digits; one saved before 0.5.0 may be any text and is applied as stored) |
 | Launcher look | `backgroundColor`, `textColor`, `iconSize` (colours: see below); also the kiosk background image (`backgroundImageFileId`, set in the Kiosk section, agent 0.5.0; see below) |
-| Device policy | `wifi`, `wifiRadio`, `locationServices`, `bluetooth`, `camera`, `usbStorage`, `disableScreenshots`, `disableFactoryReset`, `disableSafeBoot` |
+| Device policy | `wifi`, `wifiRadio`, `locationServices`, `bluetooth`, `camera`, `modifyAccounts`, `usbStorage`, `disableScreenshots`, `disableFactoryReset`, `disableSafeBoot` |
 | Location | `requestUpdates` (location capture mode) |
 | Connectivity | `connectivityMode` (live-connection mode, 1.5) |
 | App permissions | `managedAppPermissions` (per installed app: Grant or Deny a runtime permission, 1.7) |
@@ -117,8 +117,9 @@ agents use both colours as sent.
   after every boot and agent update (`ConfigReapplyWorker`), and the server re-sends `config.apply` when the agent
   version changes, so a device-level mode lasts only until then. Switching a configuration from `alwaysOn` back to not
   managed leaves its devices on `alwaysOn`; set `adaptive` to switch them back. Older agents ignore it.
-- **1.6:** the `locationServices` policy key: Android 11+ Device Owners turn Android Location services on or off and
-  lock the setting while managed; Not managed (NULL, the upgrade value) lifts the lock and leaves the switch as it is.
+- **1.6:** the `locationServices` policy key: Device Owners on Android 11 or later turn Android Location services on or
+  off and lock the setting while managed; Not managed (NULL, the upgrade value) lifts the lock and leaves the switch as
+  it is.
   It is separate from `requestUpdates`. Agents without it, and Android 10 and older, report `unsupported`.
 - **1.7:** the `appPermissions` section: per app the configuration installs, runtime permissions set to `grant` or
   `deny` (`DevicePolicyManager.setPermissionGrantState`, Device Owner). A rule left out goes back to Default: granted
@@ -222,6 +223,10 @@ device shows isn't reported yet.
 - **Install configuration apps** on the device page sends every app again (`POST .../syncApps`), e.g. after one was removed on
   the device. An app that can't be queued is skipped and the rest still are; the answer is `{queued, failed}`. Removing
   an app from a configuration doesn't uninstall it.
+- **One open install per app:** a device has at most one pending or delivered `app.install` of an app (its
+  `packageName`; a unique index holds it). A check-in or rollout that finds one open queues nothing and waits for it.
+  An install sent from the console (a command, Deploy, or Install configuration apps) replaces the open one, which ends
+  `expired` with "superseded by a newer install of this app".
 - A hosted APK is hashed once per file (kept until its size or modification time changes), not once per device.
 
 ## Status UI — BUILD-NEW (Views, minSdk 24 friendly)

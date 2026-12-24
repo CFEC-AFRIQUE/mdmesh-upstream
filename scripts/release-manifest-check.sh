@@ -27,9 +27,13 @@ cleanup() {
     "$T/bin/docker" "$T/old.json" "$T/rc/apk-checksum.sh" "$T/rc/agent-signature-checksum" \
     "$T/bin/curl" "$T/rel.json" "$T/fetch.urls" "$T/fetch.log" "$T/fetch/agent.apk" "$T/fetch/manifest.json" \
     "$T/fetch/manifest.json.minisig" "$T/fetch/release.json" "$T/fetch.5xx" "$T/fetch.problem" "$T/up/bin/curl" \
-    "$T/up/block.sh" "$T/up/out" "$T/up/pg-upgrade-18.sh" "$T/up/.env" "$T/tc.minisig"
+    "$T/up/block.sh" "$T/up/out" "$T/up/pg-upgrade-18.sh" "$T/up/.env" "$T/tc.minisig" "$T/rcm/manifest.json" \
+    "$T/bin/gh" "$T/gh.log" "$T/pub.out" "$T/publish.sh" "$T/latest.sh" "$T/latest.out" "$T/gate.sh" "$T/newer.sh" "$T/newer2.sh"
   [ ! -d "$T/ms" ] || rm -r -- "$T/ms"
-  rmdir -- "$T/bin" "$T/rc" "$T/fetch" "$T/up/bin" "$T/up" "$T" 2>/dev/null || true
+  [ ! -d "$T/g" ] || rm -r -- "$T/g"
+  [ ! -d "$T/mf" ] || rm -r -- "$T/mf"
+  [ ! -d "$T/rct" ] || rm -rf -- "$T/rct"
+  rmdir -- "$T/bin" "$T/rc" "$T/rcm" "$T/fetch" "$T/up/bin" "$T/up" "$T" 2>/dev/null || true
 }
 trap cleanup EXIT
 fail() { echo "release-manifest-check: $*" >&2; exit 1; }
@@ -171,6 +175,92 @@ MD
   || fail "security-releases.py --upto: wrong list for the fixture changelog"
 [ "$("$ROOT/release/security-releases.py" --upto 1.2.0 "$T/changelog.md")" = '["1.2.0"]' ] \
   || fail "security-releases.py --upto: a version is its own security release"
+
+# Release candidates (RELEASING.md). release/version.sh: X.Y.Z, and X.Y.0-rc.N at 10 − N below its release; a patch
+# above 89, an RC of a patch, N outside 1-9 and anything else are refused.
+for p in 0.6.4=604 0.6.89=689 0.7.0-rc.1=691 0.7.0-rc.9=699 0.7.0=700 1.0.0-rc.1=9991; do
+  [ "$("$ROOT/release/version.sh" "${p%=*}")" = "${p#*=}" ] || fail "version.sh ${p%=*} is not ${p#*=}"
+done
+for bad in 0.6.90 0.7.1-rc.1 0.7.0-rc.0 0.7.0-rc.10 0.7.0-beta.1 0.07.0 1.2; do
+  ! "$ROOT/release/version.sh" "$bad" 2>/dev/null || fail "version.sh accepted $bad"
+done
+# An RC's manifest (channel beta, as release.yml passes it): its securityReleases are its release's.
+mkdir "$T/rcm"
+( cd "$T/rcm" && "$ROOT/release/build-manifest.sh" 9.9.0-rc.1 beta "ghcr.io/$O/mdmesh-server:9.9.0-rc.1" "ghcr.io/$O/mdmesh-web:9.9.0-rc.1" \
+    "$T/agent.apk" 90891 CKSUM 1.5 "ghcr.io/$O/mdmesh-server@$D1" "ghcr.io/$O/mdmesh-web@$D2" "ghcr.io/$O/mdmesh-supervisor@$D3" "$P2" ) >/dev/null \
+  || fail "build-manifest.sh refused a release candidate"
+python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); assert (m["version"], m["channel"]) == ("9.9.0-rc.1", "beta")' "$T/rcm/manifest.json" \
+  || fail "a release candidate's manifest has the wrong version or channel"
+"$ROOT/release/security-releases.py" --check "$T/rcm/manifest.json" > "$T/sec.out" || fail "security-releases.py --check refused an RC's manifest"
+# release.yml's steps, run as GitHub runs them (bash -e), with gh stubbed: what it was asked is in $T/gh.log.
+step_run() {  # step_run NAME: the run: script of release.yml's step NAME
+  python3 - "$ROOT/.github/workflows/release.yml" "$1" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().splitlines()
+i = next(i for i, l in enumerate(lines) if l.strip() == "- name: " + sys.argv[2])
+i = next(j for j in range(i + 1, len(lines)) if lines[j].strip() == "run: |")
+indent = lambda l: len(l) - len(l.lstrip())
+body = []
+for l in lines[i + 1:]:
+    if l.strip() and indent(l) <= indent(lines[i]): break
+    body.append(l)
+cut = min(indent(l) for l in body if l.strip())
+print("\n".join(l[cut:] for l in body))
+PY
+}
+# shellcheck disable=SC2016  # the stub expands them when it runs
+printf '%s\n' '#!/bin/sh' 'echo "$*" >> "$GH_LOG"' \
+  'case "$1 $2" in "release view"*) echo "${FAKE_PRE:-true}" ;; api*) [ -z "${FAKE_API_DOWN:-}" ] || exit 1; echo "${FAKE_LATEST:-v1.0.0}" ;; esac' > "$T/bin/gh"
+chmod +x "$T/bin/gh"
+step_run 'Publish the release' > "$T/publish.sh"
+publish() { : > "$T/gh.log"; REF_NAME=$1 GITHUB_REPOSITORY=o/r GH_LOG="$T/gh.log" PATH="$T/bin:$PATH" bash -e "$T/publish.sh" > "$T/pub.out" 2>&1; }
+publish v9.9.0-rc.1 && grep -qx 'release edit v9.9.0-rc.1 -R o/r --draft=false --prerelease --latest=false' "$T/gh.log" \
+  || fail "release.yml did not publish a release candidate as a pre-release that isn't latest"
+publish v9.8.7 && grep -qx 'release edit v9.8.7 -R o/r --draft=false --latest' "$T/gh.log" \
+  || fail "release.yml did not publish a release as latest"
+{ ! publish '' && ! grep -q edit "$T/gh.log"; } || fail "release.yml published with no tag name"
+! FAKE_PRE=false publish v9.9.0-rc.1 || fail "release.yml's tripwire missed an RC out as a stable release"
+! FAKE_LATEST=v9.9.0-rc.1 publish v9.9.0-rc.1 || fail "release.yml's tripwire missed an RC out as latest"
+! FAKE_API_DOWN=1 publish v9.9.0-rc.1 || fail "release.yml's tripwire passed an RC it could not read back"
+# :latest stays for an RC: the step stops before docker (the stub fails here, MDM_FAKE_INSPECT unset).
+step_run 'Move :latest to this release' > "$T/latest.sh"
+VERSION=9.9.0-rc.1 OWNER=o PATH="$T/bin:$PATH" bash -e "$T/latest.sh" > "$T/latest.out" 2>&1 \
+  || fail "release.yml's Move :latest went on for a release candidate: $(cat "$T/latest.out")"
+# The manifest's channel: beta for an RC, stable otherwise (build-manifest.sh, sign-manifest.sh and sudo stubbed).
+mkdir -p "$T/mf/release" "$T/mf/bin"
+# shellcheck disable=SC2016  # the stubs expand them when they run
+printf '%s\n' '#!/bin/sh' 'echo "$2" > channel' > "$T/mf/release/build-manifest.sh"
+printf '#!/bin/sh\n' | tee "$T/mf/release/sign-manifest.sh" > "$T/mf/bin/sudo"
+chmod +x "$T/mf/release/build-manifest.sh" "$T/mf/release/sign-manifest.sh" "$T/mf/bin/sudo"
+step_run 'Build + sign manifest' > "$T/mf/step.sh"
+for p in 9.9.0-rc.1=beta 9.8.7=stable; do
+  ( cd "$T/mf" && VERSION=${p%=*} PATH="$T/mf/bin:$PATH" bash -e step.sh ) && [ "$(cat "$T/mf/channel")" = "${p#*=}" ] \
+    || fail "release.yml's manifest for ${p%=*} is not on channel ${p#*=}"
+done
+# The README images (and their PR) are the latest release's: release.yml skips both jobs for an RC. No runner here to
+# evaluate the expression, so this holds the job's if: line to the one that does.
+python3 - "$ROOT/.github/workflows/release.yml" <<'PY' || fail "release.yml's readme-images job no longer skips a release candidate"
+import sys
+lines = open(sys.argv[1]).read().splitlines()
+job = lines[lines.index("  readme-images:") + 1:]
+job = job[:next(i for i, l in enumerate(job) if l.startswith("  ") and not l.startswith("    "))]
+sys.exit(0 if "    if: ${{ !contains(github.ref_name, '-') }}" in job else 1)
+PY
+# The gate and the release job's check: an RC is X.Y.0-rc.N (version.sh's rules) on main, before its release exists.
+step_run 'Tagged commit is on main or its maint branch' > "$T/gate.sh"
+step_run 'Version is newer than every earlier release' > "$T/newer.sh"
+step_run 'Version is still newer than every earlier release' > "$T/newer2.sh"
+mkdir -p "$T/g/release" && cp "$ROOT/release/version.sh" "$T/g/release/"
+gitg() { git -C "$T/g" -c user.name=t -c user.email=t@example.invalid "$@"; }
+gitg init -q && gitg commit -q --allow-empty -m main && gitg update-ref refs/remotes/origin/main HEAD
+gitg tag v9.8.7 && gitg remote add origin "$T/g"
+gate() { ( cd "$T/g" && REF_NAME=$1 RUNNER_TEMP="$T/g" GITHUB_OUTPUT="$T/g/out" bash -e "$T/$2.sh" ) > "$T/g/log" 2>&1; }
+for s in gate newer newer2; do gate v9.9.0-rc.1 "$s" || fail "release.yml ($s) refused an RC on main: $(cat "$T/g/log")"; done
+for bad in v9.9.0-rc.10 v9.9.1-rc.1; do ! gate "$bad" gate || fail "release.yml's gate accepted $bad"; done
+gitg tag v9.9.0
+for s in newer newer2; do ! gate v9.9.0-rc.1 "$s" || fail "release.yml ($s) accepted an RC after its release"; done
+gitg commit -q --allow-empty -m off-main
+{ ! gate v9.10.0-rc.1 gate && grep -q 'cut from main only' "$T/g/log"; } || fail "release.yml's gate did not refuse an RC off main"
 
 minisign -G -W -p "$T/k.pub" -s "$T/k.key" >/dev/null
 minisign -S -s "$T/k.key" -m "$T/manifest.json" >/dev/null
@@ -381,6 +471,9 @@ sed -n '/^say "Checking GitHub Releases for the signed agent APK…"$/,/^export 
   "$ROOT/setup.sh" > "$S/co/qr.sh"
 grep -q '^      MDM_MINISIGN=mdm_container_minisign$' "$S/co/qr.sh" && grep -q 'mdm_fetch_release_apk ' "$S/co/qr.sh" \
   || fail "setup.sh's release check (from 'Checking GitHub Releases' to 'export VITE_AGENT_PACKAGE') was not found"
+# The block only collects what it found (_pins); this line of setup.sh, after the build, writes it to .env.
+grep -xF 'setenv "${_pins[@]}" || { err "Could not write .env (above). The stack was not changed: re-run ./setup.sh once fixed."; exit 1; }' "$ROOT/setup.sh" > "$S/co/write.sh" && [ "$(wc -l < "$S/co/write.sh")" = 1 ] \
+  || fail "setup.sh's one write of the versions and the QR keys to .env was not found"
 cp -- "$T/k.pub" "$S/co/release/minisign.pub"
 CK=$(printf 'A%.0s' $(seq 43))
 ck_manifest() {  # ck_manifest CK [VERSION]: the release's manifest with that APK signing checksum (and version, else 9.8.7)
@@ -395,20 +488,24 @@ rel_fixture() {  # rel_fixture NAME MANIFEST [SIG]: the release the curl stub se
 }
 rel_fixture good "$S/m.json" "$S/k.sig"; rel_fixture otherkey "$S/m.json" "$S/x.sig"
 rel_fixture changed "$S/changed.json" "$S/k.sig"; rel_fixture unsigned "$S/m.json"
-# qr RELEASE PATH [NAME=VALUE...]: the block, run as setup.sh runs it; its output in $S/out, docker's and apt-get's
-# calls in $S/calls, the checksum it bakes into the console's QR (empty: the debug defaults) from qr_ck.
+# qr RELEASE PATH [NAME=VALUE...]: the block and its write, run as setup.sh runs them; the output in $S/out, docker's and
+# apt-get's calls in $S/calls, the checksum it bakes into the console's QR (empty: the debug defaults) from qr_ck. What
+# it exports (this run's web build reads that) must be what it writes to .env (a later rebuild reads that).
 qr() {
   local r=$1 p=$2; shift 2
   : > "$S/calls"; : > "$S/co/setenv.out"; : > "$S/rel/$r/fetch.5xx"
   ( cd "$S/co" && env -i HOME="$S" PATH="$p" FAKE_T="$S/rel/$r" STUB_LOG="$S/calls" STUB_OPENSSL="$STUB_OPENSSL" GITHUB_REPO=o/r "$@" \
       bash -c 'set -euo pipefail
-        say() { echo "$*"; }; warn() { echo "$*"; }; setenv() { while [ $# -ge 2 ]; do echo "$1=$2" >> setenv.out; shift 2; done; }; COMPOSE_ARGS=()
-        . "$1/install/lib/apt.sh"; . "$1/install/lib/release.sh"; . ./qr.sh' _ "$ROOT" ) > "$S/out" 2>&1 \
+        say() { echo "$*"; }; warn() { echo "$*"; }; setenv() { while [ $# -ge 2 ]; do echo "$1=$2" >> setenv.out; shift 2; done; }; COMPOSE_ARGS=(); _pins=()
+        . "$1/install/lib/apt.sh"; . "$1/install/lib/release.sh"; . ./qr.sh; . ./write.sh
+        for v in PACKAGE CHECKSUM APK_URL; do echo "VITE_AGENT_$v=$(printenv "VITE_AGENT_$v")"; done > exported.out' _ "$ROOT" ) > "$S/out" 2>&1 \
     || { cat "$S/out" >&2; fail "setup.sh's release check stopped setup.sh ($r)"; }
+  cmp -s "$S/co/exported.out" "$S/co/setenv.out" \
+    || { cat "$S/out" "$S/co/exported.out" "$S/co/setenv.out" >&2; fail "setup.sh's release check gives the web build other QR keys than it writes to .env ($r)"; }
 }
 qr_ck() { sed -n 's/^VITE_AGENT_CHECKSUM=//p' "$S/co/setenv.out"; }
-debug_qr() {  # debug_qr WHY TEXT: the last qr kept the debug QR, saying TEXT
-  { [ -z "$(qr_ck)" ] && grep -qF -- "$2" "$S/out" && grep -qF 'the console keeps its debug enrollment defaults' "$S/out"; } \
+debug_qr() {  # debug_qr WHY TEXT: the last qr kept the debug QR, all three keys written empty, saying TEXT
+  { [ "$(tr '\n' ' ' < "$S/co/setenv.out")" = "VITE_AGENT_PACKAGE= VITE_AGENT_CHECKSUM= VITE_AGENT_APK_URL= " ] && grep -qF -- "$2" "$S/out" && grep -qF 'the console keeps its debug enrollment defaults' "$S/out"; } \
     || { cat "$S/out" >&2; fail "setup.sh's release check: $1 does not keep the debug QR saying \"$2\""; }
 }
 INVALID="The release manifest's signature is invalid (it does not verify with ./release/minisign.pub)"
@@ -548,4 +645,53 @@ up_block() { ( cd "$T/up" && PATH="$T/up/bin:$PATH" FAKE_T="$T" FAKE_ROOT="$ROOT
   || { cat "$T/up/out" >&2; fail "docs/UPGRADING.md's PostgreSQL 18 block ran a script the manifest doesn't list"; }
 [ "$(ls -A "$T/up" | tr '\n' ' ')" = ".env bin block.sh out pg-upgrade-18.sh " ] \
   || fail "docs/UPGRADING.md's PostgreSQL 18 block left files behind in the install directory"
+# docs/TESTING-RC.md's native block, as written but for the key (this run's), the version and the installer it runs
+# after its checks: in a clone whose origin has the release candidate's tag, it checks out the commit the signed
+# manifest names; with the tag on another commit, or the manifest signed by another key, it checks out nothing.
+# curl stubbed: the RC's manifest built above, with the commit the tag points to, signed by $RCT_KEY.
+R=$T/rct; mkdir -p "$R/bin" "$R/rel"
+python3 - "$ROOT/docs/TESTING-RC.md" "$(sed -n 2p "$ROOT/release/minisign.pub")" "$(sed -n 2p "$T/k.pub")" > "$R/block.sh" <<'PY' \
+  || fail "docs/TESTING-RC.md's native block (details above)"
+import re, sys
+b = [b for b in re.findall(r"```bash\n(.*?)```", open(sys.argv[1]).read(), re.S) if "minisign -V -m" in b]
+if len(b) != 1: sys.exit(f"docs/TESTING-RC.md: expected one checked native block, found {len(b)}")
+b = b[0]
+for old, new in ((f"-P {sys.argv[2]} ", f"-P {sys.argv[3]} "), ("V=X.Y.0-rc.N\n", "V=9.9.0-rc.1\n"),
+                 (") && sudo ./setup.sh --native\n", ")\n")):
+    if b.count(old) != 1: sys.exit(f"docs/TESTING-RC.md's native block has no single {old.strip()!r}")
+    b = b.replace(old, new)
+print(b)
+PY
+# shellcheck disable=SC2016  # the stub expands them when it runs
+printf '%s\n' '#!/usr/bin/env bash' 'out=""; url=""' \
+  'while [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift ;; https://*) url=$1 ;; esac; shift; done' \
+  'case "$url" in */releases/download/v9.9.0-rc.1/manifest.json*) cat "$RCT_REL/${url##*/}" > "$out" ;; *) exit 22 ;; esac' \
+  > "$R/bin/curl"
+chmod +x "$R/bin/curl"
+gitr() { git -c user.name=t -c user.email=t@example.invalid -c advice.detachedHead=false "$@"; }
+gitr init -q "$R/src" && gitr -C "$R/src" commit -q --allow-empty -m old && gitr -C "$R/src" commit -q --allow-empty -m rc
+old=$(git -C "$R/src" rev-parse HEAD~1); rc=$(git -C "$R/src" rev-parse HEAD)
+gitr -C "$R/src" tag -a v9.9.0-rc.1 -m rc
+gitr clone -q --bare "$R/src" "$R/origin.git"
+# rct_run COMMIT KEY [VERSION]: a clone of origin on the older commit, without the tag; the block run there with the
+# manifest naming COMMIT (and VERSION, default 9.9.0-rc.1), signed by KEY (k or x); its output in $R/out. Prints the
+# clone's commit afterwards.
+rct_run() {
+  rm -rf -- "$R/clone"; gitr clone -q "$R/origin.git" "$R/clone" && gitr -C "$R/clone" checkout -q --detach "$old" \
+    && gitr -C "$R/clone" tag -d v9.9.0-rc.1 > /dev/null
+  sed -e "s/^  \"commit\": \"[0-9a-f]*\",\$/  \"commit\": \"$1\",/" \
+    -e "s/^  \"version\": \"9.9.0-rc.1\",\$/  \"version\": \"${3:-9.9.0-rc.1}\",/" "$T/rcm/manifest.json" > "$R/rel/manifest.json"
+  [ "$(grep -c "^  \"version\": \"${3:-9.9.0-rc.1}\",\$" "$R/rel/manifest.json")" = 1 ] || fail "rct_run: no version line to set"
+  rm -f -- "$R/rel/manifest.json.minisig"; minisign -S -s "$T/$2.key" -m "$R/rel/manifest.json" > /dev/null
+  ( cd "$R/clone" && PATH="$R/bin:$PATH" RCT_REL="$R/rel" bash "$R/block.sh" ) > "$R/out" 2>&1 && echo ok || echo refused
+  git -C "$R/clone" rev-parse HEAD
+}
+[ "$(rct_run "$rc" k | paste -sd' ')" = "ok $rc" ] \
+  || { cat "$R/out" >&2; fail "docs/TESTING-RC.md's native block did not check out the release candidate's signed commit"; }
+[ "$(rct_run "$old" k | paste -sd' ')" = "refused $old" ] && grep -q '^Not installing the release candidate' "$R/out" \
+  || { cat "$R/out" >&2; fail "docs/TESTING-RC.md's native block checked out a tag its signed manifest doesn't name"; }
+[ "$(rct_run "$rc" x | paste -sd' ')" = "refused $old" ] && grep -q '^Not installing the release candidate' "$R/out" \
+  || { cat "$R/out" >&2; fail "docs/TESTING-RC.md's native block took a manifest signed by another key"; }
+[ "$(rct_run "$rc" k 9.9.0-rc.0 | paste -sd' ')" = "refused $old" ] && grep -q '^Not installing the release candidate' "$R/out" \
+  || { cat "$R/out" >&2; fail "docs/TESTING-RC.md's native block took a signed manifest for another version"; }
 echo "release-manifest-check: ok"

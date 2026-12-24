@@ -1,5 +1,5 @@
 import { defineMessages, type IntlShape, type NoMessageValues } from 'react-intl';
-import { ApiError, apiClient } from './client';
+import { ApiError, apiClient, isUnreachable } from './client';
 import { apiErrorText } from './errorText';
 
 // Queue a command for a device (agent v1 contract):
@@ -90,11 +90,12 @@ export function capabilityWaitText(intl: IntlShape, count?: number): string {
 }
 
 /**
- * Whether a failed request may still have been carried out: no answer came back, or a server or proxy failure (5xx)
- * that can come after the server queued it. A refusal the server answered (its ERROR reply, a 4xx) queued nothing.
+ * Whether a failed request may still have been carried out: the server couldn't be reached by the time the answer
+ * came (no answer, a proxy's 5xx or the recovery page), or a server failure (5xx) that can come after it queued it. A
+ * refusal the server answered (its ERROR reply, a 4xx) queued nothing.
  */
 export const mayHaveBeenQueued = (e: unknown): boolean =>
-  e instanceof ApiError && (e.httpStatus === 0 || e.httpStatus >= 500);
+  isUnreachable(e) || (e instanceof ApiError && e.httpStatus >= 500);
 
 const bulkToastMessages = defineMessages<{ nothingQueued: { action: string } }>({
   nothingQueued: { id: 'devices.bulk.nothingQueued', defaultMessage: '{action}: nothing queued' },
@@ -325,12 +326,28 @@ export async function listCommandHistory(
 }
 
 /**
- * Wake the device to check in now. `connected` is false when it has no live connection, so the wake goes nowhere
- * and it picks its commands up at its next check-in; undefined when the server does not say (an older one).
+ * Whether a wake reaches the device now. `connected` is false when it has no live connection, so the wake goes
+ * nowhere and it picks its commands up at its next check-in; `powerMode` is the connection mode it last reported
+ * ('adaptive' is Battery-saver). Each is undefined when the server does not say (an older one, or not known).
  */
-export async function forceSync(deviceId: number | string): Promise<{ connected?: boolean }> {
-  const res = await apiClient.post<{ connected?: unknown } | null>(`/private/agent/v1/devices/${deviceId}/sync`, {});
-  return typeof res?.connected === 'boolean' ? { connected: res.connected } : {};
+export interface Reach {
+  connected?: boolean;
+  powerMode?: string;
+}
+
+function reachOf(res: { connected?: unknown; powerMode?: unknown } | null): Reach {
+  return {
+    connected: typeof res?.connected === 'boolean' ? res.connected : undefined,
+    powerMode: typeof res?.powerMode === 'string' ? res.powerMode : undefined,
+  };
+}
+
+/** Wake the device to check in now, and say whether the wake reaches it ([Reach]). */
+export async function forceSync(deviceId: number | string): Promise<Reach> {
+  return reachOf(await apiClient.post<{ connected?: unknown; powerMode?: unknown } | null>(
+    `/private/agent/v1/devices/${deviceId}/sync`,
+    {},
+  ));
 }
 
 /** What Retry apply did (AgentAdminResource.retryConfig). */
@@ -349,8 +366,8 @@ export type RetryConfigResult =
  */
 export async function retryConfigApply(
   deviceId: number | string,
-): Promise<{ result?: RetryConfigResult; connected?: boolean }> {
-  const res = await apiClient.post<{ result?: unknown; connected?: unknown } | null>(
+): Promise<{ result?: RetryConfigResult } & Reach> {
+  const res = await apiClient.post<{ result?: unknown; connected?: unknown; powerMode?: unknown } | null>(
     `/private/agent/v1/devices/${deviceId}/retryConfig`,
     {},
   );
@@ -359,7 +376,7 @@ export async function retryConfigApply(
   ];
   return {
     result: known.includes(res?.result as RetryConfigResult) ? (res?.result as RetryConfigResult) : undefined,
-    connected: typeof res?.connected === 'boolean' ? res.connected : undefined,
+    ...reachOf(res),
   };
 }
 

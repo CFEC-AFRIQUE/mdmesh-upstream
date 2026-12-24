@@ -4,7 +4,21 @@
 
 phase() { echo "PHASE $1"; }
 errln() { echo "ERR $1" >&2; }
-dc()    { docker compose "$@"; }
+dc()    { docker compose "$@"; }   # unbounded: it also runs the database dump and restore
+
+# dc_within SECS ARGS...: `docker compose ARGS`, ended after SECS (TERM, then KILL 30 s later), so a stalled pull or
+# start fails the step instead of hanging the run. Sets DC_LATE to SECS when it ran that long, else empty: the clock
+# decides, as busybox's timeout exits 143 or 137 and GNU's 124. busybox's (the supervisor image's, node:24-alpine,
+# unpinned: the tests there catch a change) leaves a watcher that would hold fd 9, the update lock, up to 30 s after a
+# timed-out call, so 9>&- keeps it from the call. The limits are fixed; the environment sets them for the tests only.
+UPD_PULL_LIMIT=${UPD_PULL_LIMIT:-1800} UPD_UP_LIMIT=${UPD_UP_LIMIT:-300}
+# shellcheck disable=SC2034  # DC_LATE is the caller's
+dc_within() {
+  local s=$1 t=$SECONDS rc; shift
+  timeout -k 30 "$s" docker compose "$@" 9>&-; rc=$?
+  DC_LATE=''; [ $((SECONDS - t)) -lt "$s" ] || DC_LATE=$s
+  return "$rc"
+}
 
 # update_lock DIR: one updater at a time in this install. It locks DIR/.update.lock (fd 9; made if missing, never
 # deleted), which the host and the supervisor container share through the bind mount, so the lock holds across both.
@@ -17,7 +31,7 @@ dc()    { docker compose "$@"; }
 # the reason as their ERR line and no PHASE line (lib.js refusal). Returns 1 when it can't be taken at all (a lock file
 # this user can't open, any other flock error): a failure. Each after its ERR line; the caller exits with it. A file
 # system without locks (ENOLCK: NFSv3 without lockd) gets a warning and runs unlocked, as before the lock existed.
-UPDATE_LOCK_HELD="Another update, Roll back or ./setup.sh is running in this install; nothing was changed. Try again once it has finished."
+UPDATE_LOCK_HELD="Another update, Roll back or ./setup.sh is running in this install; nothing was changed. Try again once it has finished. The updater also holds this lock while it updates itself."
 update_lock() {
   local f="$1/.update.lock" why owner
   if ! [ /dev/fd/9 -ef "$f" ]; then
