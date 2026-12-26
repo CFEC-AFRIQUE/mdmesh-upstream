@@ -185,8 +185,9 @@ An app permission rule always wins.
   ask for permissions the update adds. An app taken out of a configuration but left installed stays MDMesh's.
 - Preinstalled apps and apps from Google Play ask for permissions they don't have yet. On a device nobody uses, run
   the app in a kiosk, which answers its requests.
-- A device with a kiosk that hasn't started yet (waiting for the setup wizard, for example) keeps its permission
-  setting until the kiosk starts or is removed.
+- A device whose kiosk waits for the setup wizard is outside kiosk until the kiosk starts: Android asks before apps
+  get permissions, and the kiosk's apps can be removed, as before the kiosk's first start. A volume lock and the Safe
+  Mode block stay.
 - On Android 11 and 12, Android may take back permissions from an app left unused for months, as it does for any app.
 
 ## Leaving kiosk mode
@@ -240,7 +241,7 @@ minutes, 15 minutes, then 1 hour). A device updated to 0.5.0 during a lockout ke
 
 Each lockout shows as **Exit PIN locked** in the device's **Activity**. If the server can send email, administrators
 who can edit the device also get an email, at most one per device per hour
-([kiosk alerts](OPERATIONS.md#server)).
+([kiosk alerts](SETTINGS.md#server)).
 
 #### Clear a lockout
 
@@ -303,4 +304,4 @@ admin ends it from the console.
 | **App closed** on the device | The app closed more than 3 times in a minute. Fix the app, then tap **Open again**. |
 | Staff locked out by wrong PINs | Select **Clear PIN lockout** on the device page (agent 0.5.0 or later), wait for the lockout to end, or select **Exit kiosk**. |
 | **Old PIN: set a new one** on a configuration | Its exit PIN was saved before PINs had to be 6 to 12 digits. Devices keep using it; set a new PIN and save. |
-| No lockout email | The server needs `SMTP_HOST` ([configuration reference](OPERATIONS.md#server)); the recipient needs an email address, permission to edit devices, and access to the device. |
+| No lockout email | The server needs `SMTP_HOST` ([configuration reference](SETTINGS.md#server)); the recipient needs an email address, permission to edit devices, and access to the device. |
