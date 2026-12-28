@@ -108,7 +108,13 @@ describe('wiped devices on Devices', () => {
     fireEvent.click(table().getByRole('button', { name: 'More actions for WH-9' }));
     const menu = within(await screen.findByRole('menu'));
     const disabled = Object.fromEntries(menu.getAllByRole('menuitem').map((m) => [m.textContent, m.getAttribute('aria-disabled') === 'true']));
-    expect(disabled).toEqual({ Lock: true, Ring: true, 'Change configuration': false, 'Delete': false });
+    expect(disabled).toEqual({
+      Lock: true,
+      Ring: true,
+      'Stop ringing': true,
+      'Change configuration': false,
+      Delete: false,
+    });
     await settled();
   }, SLOW);
 
@@ -151,6 +157,8 @@ describe('what a sync says', () => {
     open('/devices', { connected: false });
     fireEvent.click(await main().findByRole('button', { name: 'More actions for WH-3' }, LOAD));
     fireEvent.click(within(await screen.findByRole('menu')).getByRole('menuitem', { name: 'Lock' }));
+    const confirm = await screen.findByRole('alertdialog', { name: 'Lock device?' }, LOAD);
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Lock' }));
     expect(await screen.findByText('Lock queued', undefined, LOAD)).toBeTruthy();
     expect(await screen.findByText('WH-3 isn’t connected right now', undefined, LOAD)).toBeTruthy();
     expect(screen.getByText('It gets the command at its next check-in.')).toBeTruthy();
@@ -306,7 +314,7 @@ describe('a wiped device’s page', () => {
         /^Wiped .+\. The device erased itself, so it no longer reports\. Delete it from Devices, or keep it for its history\.$/,
       );
       expect(within(notice as HTMLElement).getByRole('link', { name: 'Devices' }).getAttribute('href')).toBe('/devices?status=wiped');
-      for (const name of ['Sync now', 'Lock', 'More actions']) {
+      for (const name of ['Sync now', 'Lock']) {
         expect(actions.getByRole('button', { name }).hasAttribute('disabled')).toBe(true);
       }
       expect(posts(fetch, '/sync')).toHaveLength(0);

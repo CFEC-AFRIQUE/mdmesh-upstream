@@ -51,6 +51,7 @@ import {
   Card,
   CardHeader,
   ChangedChip,
+  Disclosure,
   EmptyState,
   ErrorState,
   Eyebrow,
@@ -85,12 +86,13 @@ import { NoAccess } from '../ext/hosts/RoutePage';
 import { usePermission } from '../ext/permissions';
 import { paths } from '../routes';
 import { AssignedApps } from './configurations/AssignedApps';
-import { KioskBackgroundField, hostedPath, useKioskBackgroundInfo } from './configurations/KioskBackground';
+import { KioskBackgroundField, KioskBackgroundHow, hostedPath, useKioskBackgroundInfo } from './configurations/KioskBackground';
 import { KioskBackgroundPreview } from './configurations/KioskPreview';
+import { LiveKioskPolicyPreview } from './configurations/LiveKioskPolicyPreview';
 import { kioskColours, type FitMode } from '../data/kioskScrim';
 import { KioskPlacement } from './configurations/KioskPlacement';
 import { KioskGallery } from './configurations/KioskGallery';
-import { AgentTag, AppSelect, FieldControl, FieldHelp } from './configurations/controls';
+import { AgentTag, AppSelect, FieldControl, FieldMore } from './configurations/controls';
 import {
   extrasUnchecked,
   parseExtraQrParameters,
@@ -391,6 +393,8 @@ const LEGACY_NOTE = 'The MDMesh agent ignores these. They stay stored, and savin
 // ---- change detection ----------------------------------------------------------------------------------------------
 
 const norm = (v: unknown) => (v === undefined ? null : v);
+/** Switch fields map to Java primitive booleans (default false), so absent/null and false are equal. */
+const normField = (f: FieldDef, v: unknown) => (f.type === 'switch' ? v === true : norm(v));
 
 function appsSignature(c: Configuration): string {
   return ((c.applications ?? []) as ConfigApp[])
@@ -410,7 +414,7 @@ function appPermissionsSignature(c: Configuration): string {
 
 function changedKeys(before: Configuration, after: Configuration): Set<string> {
   const out = new Set<string>();
-  for (const f of CONFIG_FIELDS) if (norm(before[f.key]) !== norm(after[f.key])) out.add(f.key);
+  for (const f of CONFIG_FIELDS) if (normField(f, before[f.key]) !== normField(f, after[f.key])) out.add(f.key);
   // The background image picker is a managed asset control rather than a generic CONFIG_FIELDS control.
   // Its identity must still participate in the editor's dirty state and save/apply flow.
   if (norm(before.backgroundImageFileId) !== norm(after.backgroundImageFileId)
@@ -742,7 +746,9 @@ function Editor({
     if (!def) return null;
     // A PIN kept out of the fold stays editable with kiosk off, so it can be fixed, cleared or retyped key by key.
     const off = def.kioskOnly === true && !kioskOn && !(key === 'password' && pinOut);
-    const help = HELP[key] ?? def.help;
+    const label = def.labelMessage ? intl.formatMessage(def.labelMessage) : def.label;
+    const help = HELP[key] ?? (def.helpMessage ? intl.formatMessage(def.helpMessage) : def.help);
+    const more = def.moreMessage ? intl.formatMessage(def.moreMessage) : def.more;
     let qrNote: { tone: 'alert' | 'warn'; text: string } | null = null;
     if (key === 'qrParameters') {
       const parsed = parseExtraQrParameters(draft.qrParameters);
@@ -768,11 +774,12 @@ function Editor({
       <FieldRow
         key={key}
         id={`${ids}-${key}`}
-        label={def.label}
-        help={<FieldHelp text={help} more={def.more} />}
+        label={label}
+        help={help}
         adornment={
-          def.agent || (changed.has(key) && !readOnly) ? (
+          more || def.agent || (changed.has(key) && !readOnly) ? (
             <>
+              {more ? <FieldMore label={label} more={more} /> : null}
               {def.agent ? <AgentTag version={def.agent} /> : null}
               {changed.has(key) && !readOnly ? <ChangedChip /> : null}
             </>
@@ -869,45 +876,52 @@ function Editor({
   const focalY = typeof draft.backgroundImageFocalY === 'number' ? draft.backgroundImageFocalY : 0.5;
   const imageFocal = useMemo(() => ({ x: focalX, y: focalY }), [focalX, focalY]);
 
+  const bgLabel = 'Background image';
   const backgroundImageRow = kioskOn ? (
     <FieldRow
       id={`${ids}-backgroundImage`}
       className="v2-cfged-row--under"
-      label="Background image"
-      help={<FieldHelp text="A PNG, JPEG or WebP photo behind the kiosk launcher." more="Where the image can’t be shown, the background color is used." />}
+      label={bgLabel}
+      help="A PNG, JPEG or WebP photo behind the kiosk launcher."
       adornment={
         <>
+          <FieldMore label={bgLabel} more="Where the image can’t be shown, the background color is used." />
           <AgentTag version={KIOSK_IMAGE_AGENT} />
           {changed.has('backgroundImageFileId') && !readOnly ? <ChangedChip /> : null}
         </>
       }
       disabled={readOnly}
-      below={backgroundInfo.info ? (
-        <div className="v2-cfged-kbg">
-          <KioskPlacement
-            src={hostedPath(backgroundInfo.info.url)}
-            width={backgroundInfo.info.width}
-            height={backgroundInfo.info.height}
-            fit={imageFitMode}
-            focal={imageFocal}
-            disabled={readOnly}
-            onFit={(v) => setDraft((d) => ({ ...d, backgroundImageFit: v }))}
-            onFocal={(f) => setDraft((d) => ({ ...d, backgroundImageFocalX: f.x, backgroundImageFocalY: f.y }))}
-          />
-          <KioskBackgroundPreview
-            src={hostedPath(backgroundInfo.info.url)}
-            width={backgroundInfo.info.width}
-            height={backgroundInfo.info.height}
-            colours={kioskColours(draft.backgroundColor as string | undefined, draft.textColor as string | undefined)}
-            appNames={kioskAppNames}
-            pinned={pinnedApp}
-            exitVisible={draft.kioskExit === true}
-            iconSize={draft.iconSize as string | undefined}
-            fit={imageFitMode}
-            focal={imageFocal}
-          />
-        </div>
-      ) : undefined}
+      below={
+        <>
+          <KioskBackgroundHow />
+          {backgroundInfo.info ? (
+            <div className="v2-cfged-kbg">
+              <KioskPlacement
+                src={hostedPath(backgroundInfo.info.url)}
+                width={backgroundInfo.info.width}
+                height={backgroundInfo.info.height}
+                fit={imageFitMode}
+                focal={imageFocal}
+                disabled={readOnly}
+                onFit={(v) => setDraft((d) => ({ ...d, backgroundImageFit: v }))}
+                onFocal={(f) => setDraft((d) => ({ ...d, backgroundImageFocalX: f.x, backgroundImageFocalY: f.y }))}
+              />
+              <KioskBackgroundPreview
+                src={hostedPath(backgroundInfo.info.url)}
+                width={backgroundInfo.info.width}
+                height={backgroundInfo.info.height}
+                colours={kioskColours(draft.backgroundColor as string | undefined, draft.textColor as string | undefined)}
+                appNames={kioskAppNames}
+                pinned={pinnedApp}
+                exitVisible={draft.kioskExit === true}
+                iconSize={draft.iconSize as string | undefined}
+                fit={imageFitMode}
+                focal={imageFocal}
+              />
+            </div>
+          ) : null}
+        </>
+      }
     >
       {({ labelId }) => (
         <KioskBackgroundField
@@ -917,6 +931,7 @@ function Editor({
           legacyUrl={draft.backgroundImageUrl as string | undefined}
           readOnly={readOnly}
           uploading={backgroundUploading}
+          showHow={false}
           onFile={(file) => void uploadBackgroundImage(file)}
           onRemove={() => setDraft((d) => ({
             ...d,
@@ -1005,6 +1020,25 @@ function Editor({
         inert={!kioskOpen}
       >
         <div className="v2-cfged-grow__in">
+          {kioskOn ? (
+            <LiveKioskPolicyPreview
+              draft={draft as Configuration}
+              colours={kioskColours(draft.backgroundColor as string | undefined, draft.textColor as string | undefined)}
+              appNames={kioskAppNames}
+              pinned={pinnedApp}
+              image={
+                backgroundInfo.info
+                  ? {
+                      src: hostedPath(backgroundInfo.info.url),
+                      width: backgroundInfo.info.width,
+                      height: backgroundInfo.info.height,
+                      fit: imageFitMode,
+                      focal: imageFocal,
+                    }
+                  : null
+              }
+            />
+          ) : null}
           {renderItems(kioskRows)}
           {backgroundImageRow}
           {gallery}
@@ -1168,16 +1202,24 @@ function Editor({
             <ErrorState thing="the app library" detail="Apps can’t be added until it loads." onRetry={onRetryLibrary} />
           </div>
         ) : null}
+        {row('autoUpdate')}
         <FieldRow
           id={`${ids}-mainAppId`}
           label={FIELD.mainAppId.label}
-          help={
-            <FieldHelp
-              text={kioskOn ? FIELD.mainAppId.help : 'The app the kiosk opens. Turn kiosk mode on to choose one.'}
-              more={kioskOn ? 'Only apps set to Install and shown in kiosk can be chosen.' : undefined}
-            />
+          help={kioskOn ? FIELD.mainAppId.help : 'The app the kiosk opens. Turn kiosk mode on to choose one.'}
+          adornment={
+            kioskOn || (changed.has('mainAppId') && !readOnly) ? (
+              <>
+                {kioskOn ? (
+                  <FieldMore
+                    label={FIELD.mainAppId.label}
+                    more="Only apps set to Install and shown in kiosk can be chosen."
+                  />
+                ) : null}
+                {changed.has('mainAppId') && !readOnly ? <ChangedChip /> : null}
+              </>
+            ) : undefined
           }
-          adornment={changed.has('mainAppId') && !readOnly ? <ChangedChip /> : undefined}
           disabled={!kioskOn}
           className="v2-cfged-row--under"
         >
@@ -1228,14 +1270,13 @@ function Editor({
             );
           }}
         />
-        <details className="v2-cfged-apps__note">
-          <summary>What On devices does</summary>
+        <Disclosure className="v2-cfged-apps__note" summary="What On devices does">
           <p>
             “Do not install” keeps an app listed without installing it. “Remove” takes the app out of this
             configuration; it is not uninstalled from devices yet.
             {kioskOn ? ' “Show in kiosk” sets whether an installed app appears in the kiosk launcher.' : ''}
           </p>
-        </details>
+        </Disclosure>
       </Card>
     ),
     kiosk: section('kiosk', 'Kiosk'),

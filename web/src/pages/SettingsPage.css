@@ -1,9 +1,25 @@
-/* Settings. Card shells, rows, tables and the section nav come from the shared components; this file holds the
-   sections' own pieces. Every selector is scoped `.v2 .v2-settings…`. */
+/* Settings. Card shells, rows and tables come from the shared components; this file holds the sections' own pieces.
+   Every selector is scoped `.v2 .v2-settings…`. */
 
-/* One column of cards beside the section nav, at the width forms and settings prose read best. */
-.v2 .v2-settings-layout > .v2-seclayout__content {
+/* Centered single-column stack at the width forms and settings prose read best; hash anchors keep scroll headroom. */
+.v2 .v2-settings-page {
+  width: 100%;
   max-width: var(--prose-max);
+  margin-inline: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--grid-gap);
+}
+.v2 .v2-settings-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--grid-gap);
+}
+.v2 .v2-settings-stack > [id] {
+  scroll-margin-top: var(--space-6);
+}
+.v2 .v2-settings-stack > [id][tabindex='-1']:focus {
+  outline: none;
 }
 
 .v2 .v2-settings-meta {
@@ -256,6 +272,11 @@
   margin: 0;
   color: var(--text-2);
 }
+/* The notes as written, when the Markdown reader couldn't load: their lines kept. */
+.v2 .v2-relnotes__plain {
+  white-space: pre-line;
+  overflow-wrap: break-word;
+}
 
 /* Source installs: the update commands. */
 .v2 .v2-settings-manual {
@@ -352,6 +373,28 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2) var(--space-3);
+}
+/* Promote and Cancel side by side, Cancel on the right, phones included: on a narrow card Promote's label wraps inside
+   the button rather than Cancel dropping under it. */
+.v2 .v2-settings-promote__actions {
+  display: flex;
+  min-width: 0;
+  gap: var(--space-2);
+}
+.v2 .v2-settings-promote__actions > .v2-btn {
+  flex: 0 1 auto;
+  min-width: 0;
+  height: auto;
+  min-height: var(--control-md);
+  padding-block: var(--space-1);
+  white-space: normal;
+  /* two even lines ("Promote to / everyone else"), never one word left alone */
+  text-wrap: balance;
+  text-align: center;
+}
+/* Cancel's label is short: only Promote's wraps. */
+.v2 .v2-settings-promote__actions > .v2-btn + .v2-btn {
+  flex-shrink: 0;
 }
 .v2 .v2-settings-promote__hint {
   margin: 0;

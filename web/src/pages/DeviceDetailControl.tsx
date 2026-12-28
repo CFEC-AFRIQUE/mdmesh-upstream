@@ -1,4 +1,4 @@
-import { useId, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { defineMessages, useIntl, type IntlShape, type MessageTag, type NoMessageValues } from 'react-intl';
 import {
@@ -7,18 +7,16 @@ import {
   type CommandHistoryItem,
   type CommandTemplateExt,
 } from '../api/commands';
-import { DEVICE_RESET_LABEL, SOME_DEFERRED_LABEL, staleCause, summarizeStatus, type ConfigStatus } from '../api/configSync';
+import { effectiveState, staleCause, type ConfigStatus } from '../api/configSync';
 import type { DeviceEvent } from '../api/events';
 import { DO_NOT_TRACK_HINT } from '../api/locationTracking';
 import { paths } from '../routes';
 import {
   Button,
   ButtonLink,
-  Callout,
   Card,
   CardHeader,
   EmptyState,
-  Field,
   IconAlert,
   IconCheckSmall,
   IconCrossSmall,
@@ -35,8 +33,6 @@ import {
   IconStopRing,
   IconSync,
   IconWarning,
-  Input,
-  Modal,
   Segmented,
   Skeleton,
   SkeletonRows,
@@ -47,13 +43,14 @@ import {
   LinkButton,
   type Column,
 } from '../ui';
+export { ActionDialog, DialogTarget } from '../ui/ActionDialog';
 import { capitalise, commandStatus, configNeedsPanel, fmtWhen, isoTime, shortRevision } from './deviceDetailFormat';
-import type { DeviceView } from '../api/devices';
 import { classifyOutcome, outcomeSummary, unsupportedOutcomeReason, type Outcome } from '../data/configOutcomes';
 import { commandBy, commandDetail, commandName, commandTime, type CommandBy } from '../data/deviceActivity';
 import { parseOutcomes } from '../api/configSync';
 import { fmtDateTime } from '../ui/format';
 import { versionAtLeast } from '../data/kiosk';
+import './DeviceDetailPage.css';
 
 export const TEMPLATE: Record<string, CommandTemplateExt> = Object.fromEntries(ACTION_TEMPLATES.map((t) => [t.key, t]));
 
@@ -106,6 +103,8 @@ function OutcomeGrid({ list }: { list: Outcome[] }) {
 const configPanelMessages = defineMessages<{
   appPermissionsUnsupportedTitle: NoMessageValues;
   appPermissionsUnsupported: { name: string; b: MessageTag; updates: MessageTag };
+  wipedTitle: NoMessageValues;
+  wipedText: { name: string; b: MessageTag };
 }>({
   appPermissionsUnsupportedTitle: {
     id: 'device.config.appPermissionsUnsupported.title',
@@ -115,6 +114,14 @@ const configPanelMessages = defineMessages<{
     id: 'device.config.appPermissionsUnsupported.text',
     defaultMessage:
       'The device applied <b>{name}</b> except its app permission rules, which its agent can’t apply: they need agent 0.5.0 or later (<updates>Settings → Updates</updates>), running as the device owner. It stays out of sync until then.',
+  },
+  wipedTitle: {
+    id: 'device.config.wiped.title',
+    defaultMessage: 'Device was wiped',
+  },
+  wipedText: {
+    id: 'device.config.wiped.text',
+    defaultMessage: 'This device erased itself and can no longer report whether <b>{name}</b> is applied.',
   },
 });
 
@@ -143,14 +150,26 @@ export function ConfigPanel({
 }) {
   const titleId = useId();
   const intl = useIntl();
-  const verdict = summarizeStatus(status);
-  const parsed = parseOutcomes(status?.lastCommand?.detail);
-  const outcomes = useMemo(() => Object.entries(parsed?.outcomes ?? {}).map(([k, v]) => {
-    const outcome = classifyOutcome(k, String(v));
-    return outcome.kind === 'unsupported'
-      ? { ...outcome, reason: unsupportedOutcomeReason(outcome.key, { androidSdkInt, isDeviceOwner }) }
-      : outcome;
-  }), [parsed, androidSdkInt, isDeviceOwner]);
+  const syncState = effectiveState(status);
+  const outcomes = useMemo(() => {
+    const parsed = parseOutcomes(status?.lastCommand?.detail);
+    if (!parsed) return [];
+    if (parsed.revision && status?.currentRevision && parsed.revision !== status.currentRevision) return [];
+    if (
+      status?.state === 'in_sync' &&
+      Object.values(parsed.outcomes).some(
+        (v) => typeof v === 'string' && (v.startsWith('failed') || v.startsWith('deferred')),
+      )
+    ) {
+      return [];
+    }
+    return Object.entries(parsed.outcomes).map(([k, v]) => {
+      const outcome = classifyOutcome(k, String(v));
+      return outcome.kind === 'unsupported'
+        ? { ...outcome, reason: unsupportedOutcomeReason(outcome.key, { androidSdkInt, isDeviceOwner }) }
+        : outcome;
+    });
+  }, [status?.lastCommand?.detail, status?.currentRevision, status?.state, androidSdkInt, isDeviceOwner]);
   const cfgId = status?.configurationId ?? null;
   const name = configName ?? 'Its configuration';
   const strongName = <strong>{name}</strong>;
@@ -167,21 +186,20 @@ export function ConfigPanel({
     );
   }
 
-  const failed = outcomes.filter((o) => o.kind === 'failed').length;
   const unsupported = outcomes.filter((o) => o.kind === 'unsupported').length;
-  const full = configNeedsPanel(status, outcomes);
+  const full = configNeedsPanel(status, outcomes) || syncState !== 'in_sync';
 
   // W6: the revisions are detail, not the headline: folded under "Revision", 7-character short forms.
   const appliedWhen =
     status.appliedAt && isoTime(status.appliedAt) ? (
-      <time dateTime={isoTime(status.appliedAt)} title={fmtDateTime(status.appliedAt)}>
-        {fmtWhen(status.appliedAt, now)}
-      </time>
+      <Tooltip content={fmtDateTime(status.appliedAt)}>
+        <time dateTime={isoTime(status.appliedAt)}>{fmtWhen(status.appliedAt, now)}</time>
+      </Tooltip>
     ) : null;
   const rev = (r: string | null | undefined) => (
-    <span className="v2-mono" title={r ?? undefined}>
-      {shortRevision(r)}
-    </span>
+    <Tooltip content={r ?? undefined}>
+      <span className="v2-mono">{shortRevision(r)}</span>
+    </Tooltip>
   );
   const sameRevision = !!status.appliedRevision && status.appliedRevision === status.currentRevision;
   const revisionLine = (
@@ -241,8 +259,6 @@ export function ConfigPanel({
     );
   }
 
-  // Applied all but the app permission rules, which the agent can't apply: the next check-in changes nothing.
-  const rulesGap = status.appPermissionsUnsupported === true && verdict.label === 'Out of sync' && failed === 0;
   let tone: PanelTone = 'warn';
   let title = 'Configuration out of sync';
   let text: ReactNode = (
@@ -250,7 +266,7 @@ export function ConfigPanel({
       The device runs an older revision of {strongName}. It applies the current one at its next check-in.
     </>
   );
-  if (!status.supported) {
+  if (syncState === 'unsupported') {
     title = 'Agent too old for configurations';
     text = (
       <>
@@ -258,7 +274,7 @@ export function ConfigPanel({
         enforcement.
       </>
     );
-  } else if (verdict.label === 'Apply failed' || failed > 0) {
+  } else if (syncState === 'apply_failed') {
     tone = 'alert';
     title = outcomes.length && outcomes.some((o) => o.kind === 'applied') ? 'Configuration didn’t fully apply' : 'Configuration didn’t apply';
     text = outcomes.length ? (
@@ -270,22 +286,29 @@ export function ConfigPanel({
         {strongName} failed to apply{status.lastCommand?.detail ? `: ${status.lastCommand.detail}` : '.'}
       </>
     );
-  } else if (rulesGap) {
+  } else if (syncState === 'app_permissions_unsupported') {
     title = intl.formatMessage(configPanelMessages.appPermissionsUnsupportedTitle);
     text = intl.formatMessage(configPanelMessages.appPermissionsUnsupported, {
       name,
       b: (chunks) => <strong>{chunks}</strong>,
       updates: (chunks) => <Link to={`${paths.settings}#updates`}>{chunks}</Link>,
     });
-  } else if (verdict.label === 'Applying') {
+  } else if (syncState === 'applying') {
     tone = 'idle';
     title = 'Applying configuration';
     text = <>{strongName} is on its way to the device.</>;
-  } else if (verdict.label === 'Not reported yet') {
+  } else if (syncState === 'never_seen') {
     tone = 'idle';
     title = 'Configuration not reported yet';
     text = <>The device hasn’t reported which revision of {strongName} it runs.</>;
-  } else if (verdict.label === DEVICE_RESET_LABEL) {
+  } else if (syncState === 'wiped') {
+    tone = 'idle';
+    title = intl.formatMessage(configPanelMessages.wipedTitle);
+    text = intl.formatMessage(configPanelMessages.wipedText, {
+      name,
+      b: (chunks) => <strong>{chunks}</strong>,
+    });
+  } else if (syncState === 'device_reset') {
     title = 'Configuration out of date on the device';
     const cause = staleCause(events, status);
     text = cause ? (
@@ -298,7 +321,7 @@ export function ConfigPanel({
         reachable after Wi-Fi radio turned it off, Wi-Fi stays on until {strongName} changes.
       </>
     );
-  } else if (verdict.label === SOME_DEFERRED_LABEL) {
+  } else if (syncState === 'in_sync_deferred') {
     title = 'Some settings were deferred';
     text = (
       <>
@@ -306,7 +329,7 @@ export function ConfigPanel({
         reboot or agent update.
       </>
     );
-  } else if (status.inSync && unsupported > 0) {
+  } else if (syncState === 'in_sync' && unsupported > 0) {
     tone = 'idle';
     title = 'Some settings aren’t supported';
     text = (
@@ -316,8 +339,7 @@ export function ConfigPanel({
     );
   }
 
-  const retryable =
-    status.supported && !status.inSync && !rulesGap && (verdict.label === 'Apply failed' || verdict.label === 'Out of sync');
+  const retryable = syncState === 'apply_failed' || syncState === 'out_of_sync';
   const icon = tone === 'idle' ? <IconDashSmall size={14} /> : <IconWarning size={17} />;
 
   return (
@@ -407,6 +429,8 @@ interface Tile {
   variant?: 'primary' | 'subtle';
   /** Can't run on this device: left out, and the row's hint says why. */
   disabled?: boolean;
+  /** Per-tile in-flight state (shows spinner and ignores repeated clicks without hiding the tile). */
+  pending?: boolean;
   /** Whether it is available isn't known yet: a placeholder of its size stands in for it. */
   loading?: boolean;
 }
@@ -449,7 +473,7 @@ function ActionRow({
               <Button
                 variant={t.variant ?? 'subtle'}
                 icon={t.icon}
-                pending={busy}
+                pending={busy || t.pending}
                 onClick={t.run}
               >
                 {t.label}
@@ -478,9 +502,20 @@ export interface KioskReturnOffer {
   onReturn: () => void;
 }
 
+const remoteActionMessages = defineMessages<Record<'cancelRing' | 'cancelRingTip', NoMessageValues>>({
+  cancelRing: { id: 'device.actions.cancelRing', defaultMessage: 'Cancel ring' },
+  cancelRingTip: {
+    id: 'device.actions.cancelRingTip',
+    defaultMessage: 'Cancels the queued ring command before the device plays it.',
+  },
+});
+
 export function RemoteActions({
   busy,
   onAction,
+  pendingRing,
+  ringCancelling = false,
+  onCancelRing,
   onEnterKiosk,
   kioskReturn,
   onInstallConfigApps,
@@ -496,6 +531,10 @@ export function RemoteActions({
 }: {
   busy: boolean;
   onAction: ActionRunner;
+  /** When a ring command is still pending delivery, offer Cancel ring instead of queueing a second ringStop. */
+  pendingRing?: CommandHistoryItem;
+  ringCancelling?: boolean;
+  onCancelRing?: (cmd: CommandHistoryItem) => void;
   /** Opens the custom (one-time) kiosk dialog. */
   onEnterKiosk: () => void;
   kioskReturn: KioskReturnOffer;
@@ -517,6 +556,7 @@ export function RemoteActions({
   settling?: boolean;
 }) {
   const titleId = useId();
+  const intl = useIntl();
   // Unknown (not reported yet) stays available: the server holds the command from an agent that can't run it.
   const lockoutTooOld = versionAtLeast(agentVersion, CLEAR_PIN_LOCKOUT_AGENT) === false;
   const kioskHint =
@@ -535,6 +575,17 @@ export function RemoteActions({
     run: () => onAction(TEMPLATE[key]),
   });
   const send = (key: string) => onAction(TEMPLATE[key]);
+  const ringInverseTile: Tile =
+    pendingRing && onCancelRing
+      ? {
+          key: 'ring-cancel',
+          label: intl.formatMessage(remoteActionMessages.cancelRing),
+          icon: <IconStopRing />,
+          tip: intl.formatMessage(remoteActionMessages.cancelRingTip),
+          pending: ringCancelling,
+          run: () => onCancelRing(pendingRing),
+        }
+      : tile('ring-stop', 'Stop ringing', <IconStopRing />);
 
   return (
     <Card id={REMOTE_ACTIONS_ID} tabIndex={-1} aria-labelledby={titleId} className="v2-device-actions">
@@ -547,7 +598,7 @@ export function RemoteActions({
           tile('alert', 'Send alert', <IconAlert />),
           tile('lockscreen-message', 'Lock-screen message', <IconScreenMessage />),
           tile('ring', 'Ring', <IconRing />),
-          tile('ring-stop', 'Stop ringing', <IconStopRing />),
+          ringInverseTile,
         ]}
       />
       <ActionRow
@@ -665,129 +716,6 @@ export function RemoteActions({
 }
 
 /* ===============================================================================================================
-   Action dialog (parameters and confirmations)
-   =============================================================================================================== */
-
-/** "WH-SCAN-07 · Warehouse scanner": which device a dialog acts on. */
-export function DialogTarget({ device }: { device: Pick<DeviceView, 'number' | 'description'> }) {
-  return (
-    <p className="v2-device-target">
-      Device <strong>{device.number}</strong>
-      {device.description ? ` · ${device.description}` : null}
-    </p>
-  );
-}
-
-/**
- * Asks for a command's inputs or confirmation. The confirm button says the verb ("Reboot", "Factory reset"), never
- * "Confirm": solid red for what can't be undone (the destructive group), the normal primary otherwise. Keep it
- * mounted with `open` (and its template from useStickyValue) so it animates closed.
- */
-export function ActionDialog({
-  open = true,
-  template,
-  device,
-  busy,
-  onCancel,
-  onSend,
-}: {
-  open?: boolean;
-  template: CommandTemplateExt;
-  /** Named in the dialog, so a confirmation always says which device it goes to. */
-  device: Pick<DeviceView, 'number' | 'description'>;
-  busy: boolean;
-  onCancel: () => void;
-  onSend: (values: Record<string, string>) => void;
-}) {
-  const [values, setValues] = useState<Record<string, string>>({});
-  const [confirmText, setConfirmText] = useState('');
-  const formId = useId();
-  const t = template;
-  const typeToConfirm = t.confirm === 'type-to-confirm';
-  const canSend = typeToConfirm
-    ? confirmText === 'WIPE'
-    : !t.params?.some((p) => p.required && !values[p.key]);
-  const hasInputs = (t.params?.length ?? 0) > 0 || typeToConfirm;
-  const irreversible = t.group === 'destructive';
-  const submit = () => {
-    if (open && !busy && canSend) onSend(values);
-  };
-  // Escape asks before typed input is lost. While a send runs the dialog can't close: closing would hide its outcome.
-  const typed = confirmText !== '' || Object.values(values).some(Boolean);
-
-  return (
-    <Modal
-      open={open}
-      size="sm"
-      role={t.danger ? 'alertdialog' : 'dialog'}
-      title={t.title ?? t.label}
-      description={t.description}
-      onClose={busy ? () => undefined : onCancel}
-      dismissOnBackdrop={!hasInputs}
-      dirty={typed && !busy}
-      footer={
-        <>
-          <Button size="lg" disabled={busy} onClick={onCancel}>
-            Cancel
-          </Button>
-          <Button
-            size="lg"
-            variant={irreversible ? 'danger-primary' : 'primary'}
-            disabled={!canSend}
-            pending={busy}
-            onClick={hasInputs ? undefined : submit}
-            form={hasInputs ? formId : undefined}
-            type={hasInputs ? 'submit' : 'button'}
-          >
-            {t.danger ? t.label : 'Send'}
-          </Button>
-        </>
-      }
-    >
-      <DialogTarget device={device} />
-      {hasInputs ? (
-        <form
-          id={formId}
-          className="v2-device-actionform"
-          onSubmit={(e) => {
-            e.preventDefault();
-            submit();
-          }}
-        >
-          {t.params?.map((p) => (
-            <Field key={p.key} label={p.label}>
-              <Input
-                type={p.kind === 'password' ? 'password' : p.kind === 'number' ? 'number' : 'text'}
-                autoComplete={p.kind === 'password' ? 'new-password' : 'off'}
-                placeholder={p.placeholder}
-                required={p.required}
-                value={values[p.key] ?? ''}
-                onChange={(e) => setValues((v) => ({ ...v, [p.key]: e.target.value }))}
-              />
-            </Field>
-          ))}
-          {typeToConfirm ? (
-            <Field
-              label={
-                <>
-                  Type <strong>WIPE</strong> to confirm
-                </>
-              }
-            >
-              <Input value={confirmText} autoComplete="off" spellCheck={false} onChange={(e) => setConfirmText(e.target.value)} />
-            </Field>
-          ) : null}
-        </form>
-      ) : t.danger ? (
-        <Callout tone="warn" icon={<IconWarning size={16} />}>
-          This interrupts whoever is using the device.
-        </Callout>
-      ) : null}
-    </Modal>
-  );
-}
-
-/* ===============================================================================================================
    Commands: the full history on the Activity tab
    =============================================================================================================== */
 
@@ -837,20 +765,115 @@ function CommandDetail({ text }: { text: string }) {
   );
 }
 
+/**
+ * Safe zero-secret command types that can be re-sent from command history without needing the original payload.
+ * Never include secret- or input-bearing types (passcodeReset, kiosk.enter, alert, lockscreenMessage, app.install).
+ */
+export const RESENDABLE_TYPES: ReadonlySet<string> = new Set([
+  'device.lock',
+  'device.ring',
+  'device.ringStop',
+  'device.reboot',
+  'apps.scan',
+]);
+
+/** Maps each template-backed resendable command type to its ACTION_TEMPLATES key so confirmations stay intact. */
+export const RESEND_TEMPLATE_KEY: Readonly<Record<string, string>> = {
+  'device.lock': 'lock',
+  'device.ring': 'ring',
+  'device.ringStop': 'ring-stop',
+  'device.reboot': 'reboot',
+};
+
+const commandActionMessages = defineMessages<{
+  cancel: NoMessageValues;
+  resend: NoMessageValues;
+  retryApply: NoMessageValues;
+  actions: NoMessageValues;
+  expiresIn: { remaining: string };
+  expiresUnderMinute: NoMessageValues;
+  expiringSoon: NoMessageValues;
+}>({
+  cancel: { id: 'device.commands.cancel', defaultMessage: 'Cancel' },
+  resend: { id: 'device.commands.resend', defaultMessage: 'Re-send' },
+  retryApply: { id: 'device.commands.retryApply', defaultMessage: 'Retry apply' },
+  actions: { id: 'device.commands.actions', defaultMessage: 'Actions' },
+  expiresIn: { id: 'device.commands.expiresIn', defaultMessage: 'Expires in {remaining}' },
+  expiresUnderMinute: { id: 'device.commands.expiresUnderMinute', defaultMessage: 'Expires in <1m' },
+  expiringSoon: { id: 'device.commands.expiringSoon', defaultMessage: 'Expiring soon' },
+});
+
+function formatExpiresIn(intl: IntlShape, expiresAt: number, now: number): string {
+  const diff = expiresAt - now;
+  if (diff <= 0) return intl.formatMessage(commandActionMessages.expiringSoon);
+  if (diff < 60_000) return intl.formatMessage(commandActionMessages.expiresUnderMinute);
+  const totalMin = Math.ceil(diff / 60_000);
+  const days = Math.floor(totalMin / 1440);
+  const hours = Math.floor((totalMin % 1440) / 60);
+  const mins = totalMin % 60;
+  let remaining: string;
+  if (days > 0) remaining = hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+  else if (hours > 0) remaining = mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+  else remaining = `${mins}m`;
+  return intl.formatMessage(commandActionMessages.expiresIn, { remaining });
+}
+
 export function CommandsCard({
   title,
   items,
   now,
   loaded,
+  busy = false,
+  scanning = false,
+  onCancel,
+  onResend,
+  onRetry,
 }: {
   title: string;
   items: CommandHistoryItem[];
   now: number;
   loaded: boolean;
+  busy?: boolean;
+  scanning?: boolean;
+  onCancel?: (cmd: CommandHistoryItem) => Promise<void>;
+  onResend?: (cmd: CommandHistoryItem) => void;
+  onRetry?: () => void;
 }) {
   const titleId = useId();
   const intl = useIntl();
-    const columns: Column<CommandHistoryItem>[] = [
+  const [cancelling, setCancelling] = useState<ReadonlySet<string>>(() => new Set());
+  const cancellingRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  async function handleCancel(cmd: CommandHistoryItem) {
+    if (!onCancel) return;
+    const key = String(cmd.id);
+    if (cancellingRef.current.has(key)) return;
+    cancellingRef.current.add(key);
+    setCancelling((prev) => new Set(prev).add(key));
+    try {
+      await onCancel(cmd);
+    } finally {
+      cancellingRef.current.delete(key);
+      if (mountedRef.current) {
+        setCancelling((prev) => {
+          const next = new Set(prev);
+          next.delete(key);
+          return next;
+        });
+      }
+    }
+  }
+
+  const hasActions = Boolean(onCancel || onResend || onRetry);
+  const columns: Column<CommandHistoryItem>[] = [
     {
       key: 'command',
       header: 'Command',
@@ -879,7 +902,20 @@ export function CommandsCard({
       shrink: true,
       cell: (c) => {
         const st = commandStatus(c.status);
-        return <StatusPill status={st.kind} label={st.label} dot={false} />;
+        const expiry =
+          c.status === 'pending' && typeof c.expiresAt === 'number' && Number.isFinite(c.expiresAt)
+            ? formatExpiresIn(intl, c.expiresAt, now)
+            : null;
+        return (
+          <span className="v2-device-cmds__status">
+            <StatusPill status={st.kind} label={st.label} dot={false} />
+            {expiry && c.expiresAt != null ? (
+              <Tooltip content={fmtDateTime(c.expiresAt)}>
+                <span className="v2-device-cmds__expiry">{expiry}</span>
+              </Tooltip>
+            ) : null}
+          </span>
+        );
       },
     },
     {
@@ -891,14 +927,58 @@ export function CommandsCard({
       cell: (c) => {
         const when = commandTime(c);
         return when && isoTime(when) ? (
-          <time dateTime={isoTime(when)} title={fmtDateTime(when)}>
-            {fmtWhen(when, now)}
-          </time>
+          <Tooltip content={fmtDateTime(when)}>
+            <time dateTime={isoTime(when)}>{fmtWhen(when, now)}</time>
+          </Tooltip>
         ) : (
           '—'
         );
       },
     },
+    ...(hasActions
+      ? [
+          {
+            key: 'actions',
+            header: intl.formatMessage(commandActionMessages.actions),
+            headerHidden: true,
+            shrink: true,
+            align: 'right' as const,
+            className: 'v2-device-cmds__actions',
+            cell: (c: CommandHistoryItem) => {
+              const name = commandName(c.type);
+              if (c.status === 'pending' && onCancel) {
+                const pendingCancel = cancelling.has(String(c.id));
+                return (
+                  <LinkButton disabled={pendingCancel} onClick={() => void handleCancel(c)}>
+                    {intl.formatMessage(commandActionMessages.cancel)}{' '}
+                    <span className="v2-visually-hidden">{name}</span>
+                  </LinkButton>
+                );
+              }
+              if (c.status === 'failed' || c.status === 'expired') {
+                if (RESENDABLE_TYPES.has(c.type) && onResend) {
+                  const resendBusy = busy || (c.type === 'apps.scan' && scanning);
+                  return (
+                    <LinkButton disabled={resendBusy} onClick={() => onResend(c)}>
+                      {intl.formatMessage(commandActionMessages.resend)}{' '}
+                      <span className="v2-visually-hidden">{name}</span>
+                    </LinkButton>
+                  );
+                }
+                if (c.type === 'config.apply' && onRetry) {
+                  return (
+                    <LinkButton disabled={busy} onClick={onRetry}>
+                      {intl.formatMessage(commandActionMessages.retryApply)}{' '}
+                      <span className="v2-visually-hidden">{name}</span>
+                    </LinkButton>
+                  );
+                }
+              }
+              return null;
+            },
+          },
+        ]
+      : []),
   ];
   return (
     <Card padding="list" clip aria-labelledby={titleId} className="v2-device-cmds">
@@ -917,7 +997,7 @@ export function CommandsCard({
       {!loaded && !items.length ? (
         <SkeletonRows compact count={4} label={`Loading ${title.toLowerCase()}`} />
       ) : items.length ? (
-        <Table<CommandHistoryItem> aria-label={title} rowPad={10} rows={items} rowKey={(c) => String(c.id)} columns={columns} />
+        <Table<CommandHistoryItem> aria-label={title} minWidth={560} rowPad={10} rows={items} rowKey={(c) => String(c.id)} columns={columns} />
       ) : (
         <div className="v2-device-cmds__empty">
           <EmptyState bare icon={<IconHistory />} title="No commands yet">
