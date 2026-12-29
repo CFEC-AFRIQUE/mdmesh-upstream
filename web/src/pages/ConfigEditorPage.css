@@ -23,6 +23,25 @@
   align-items: start;
   gap: var(--space-4);
 }
+.v2 .v2-cfged-org-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-top: var(--space-4);
+  border-top: var(--hairline) solid var(--line-soft);
+}
+.v2 .v2-cfged-org-sub {
+  margin: 0;
+  font-size: var(--text-meta);
+  line-height: var(--lh-meta);
+  color: var(--secondary);
+}
+.v2 .v2-cfged-org {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  align-items: start;
+  gap: var(--space-4);
+}
 .v2 .v2-cfged-labelline {
   display: inline-flex;
   flex-wrap: wrap;
@@ -184,6 +203,19 @@
   align-items: center;
   gap: var(--space-2);
 }
+.v2 .v2-cfged-apps__actionbox {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+}
+.v2 .v2-cfged-apps__remove-help {
+  max-width: 28ch;
+  white-space: normal;
+  font-size: var(--text-meta);
+  line-height: var(--lh-meta);
+  color: var(--secondary);
+}
 /* a stacked row's column header, over its control (below) */
 .v2 .v2-cfged-apps__label {
   display: none;
@@ -308,6 +340,18 @@
   line-height: var(--lh-meta);
   color: var(--secondary);
 }
+.v2 .v2-cfged-hw__replaced {
+  margin: 0;
+  font-size: var(--text-meta);
+  line-height: var(--lh-meta);
+  color: var(--secondary);
+}
+.v2 .v2-cfged-hw__replaced-link {
+  color: var(--accent-ink);
+  font-weight: var(--weight-medium);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .v2 .v2-cfged-chev {
   transition: transform var(--dur-micro) var(--ease);
 }
@@ -407,4 +451,112 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--space-6);
+}
+.v2 .v2-cfged-ktitle {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  width: 100%;
+}
+
+/* OS system update freeze periods */
+.v2 .v2-cfged-freeze {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: 100%;
+}
+.v2 .v2-cfged-freeze__empty {
+  margin: 0;
+  font-size: var(--text-meta);
+  line-height: var(--lh-meta);
+  color: var(--secondary);
+}
+.v2 .v2-cfged-freeze__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.v2 .v2-cfged-freeze__item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.v2 .v2-cfged-freeze__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-2);
+}
+.v2 .v2-cfged-freeze__field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.v2 .v2-cfged-freeze__lbl {
+  font-size: var(--text-meta);
+  line-height: var(--lh-meta);
+  color: var(--secondary);
+}
+.v2 .v2-cfged-freeze__input {
+  width: 96px;
+  font-family: var(--font-mono);
+}
+.v2 .v2-cfged-freeze__sep {
+  display: inline-flex;
+  align-items: center;
+  height: var(--control-sm);
+  color: var(--secondary);
+}
+.v2 .v2-cfged-freeze__error {
+  margin: 0;
+  font-size: var(--text-meta);
+  line-height: var(--lh-meta);
+  color: var(--alert-ink);
+}
+.v2 .v2-cfged-freeze__actions {
+  display: flex;
+  align-items: center;
+}
+
+/* System & display controls (time zone, timeout presets, brightness slider) */
+.v2 .v2-cfged-sys {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 100%;
+}
+.v2 .v2-cfged-sys__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.v2 .v2-cfged-sys__unit {
+  font-size: var(--text-meta);
+  line-height: var(--lh-meta);
+  color: var(--secondary);
+}
+.v2 .v2-cfged-sys__presets {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+.v2 .v2-cfged-sys__slider {
+  width: min(200px, 100%);
+  accent-color: var(--accent);
+}
+.v2 .v2-cfged-sys__error {
+  margin: 0;
+  font-size: var(--text-meta);
+  line-height: var(--lh-meta);
+  color: var(--alert-ink);
+}
+.v2 .v2-cfged-sys__note {
+  margin: 0;
+  font-size: var(--text-meta);
+  line-height: var(--lh-meta);
+  color: var(--secondary);
 }

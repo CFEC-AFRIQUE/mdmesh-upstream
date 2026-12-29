@@ -23,6 +23,7 @@ class CapabilityCollectorTest {
         oem = { OemCapability() },
         deviceOwnerAppManagementKeys = listOf("silentInstall"),
         deviceActionKeys = deviceActionKeys,
+        networkKeys = { listOf("privateDns") },
         buildInfo = BuildInfo(sdkInt = 33, release = "13", manufacturer = "Test", model = "Unit"),
     )
 
@@ -51,6 +52,7 @@ class CapabilityCollectorTest {
         assertEquals(33, m.device.androidSdkInt)
         assertEquals("Unit", m.device.model)
         assertEquals(listOf("wifi", "bluetooth"), m.capabilities.policy)
+        assertEquals(listOf("privateDns"), m.capabilities.network)
         assertEquals(listOf("lock"), m.capabilities.device)
     }
 
@@ -58,5 +60,21 @@ class CapabilityCollectorTest {
     fun `advertises configApply as a device action`() {
         val m = collector(deviceActionKeys = DeviceAction.ADVERTISED_KEYS) { true }.collect("dev-3")
         assertTrue(m.capabilities.device.contains(DeviceAction.CONFIG_APPLY_KEY))
+    }
+
+    @Test
+    fun `merges dynamically probed deviceKeys without duplicates`() {
+        val dynamic = CapabilityCollector(
+            agentVersion = "0.7.0",
+            agentPackage = "com.mdmesh.agent",
+            isDeviceOwner = { true },
+            policyKeys = { emptyList() },
+            remoteControl = { RemoteControlCapability() },
+            oem = { OemCapability() },
+            deviceActionKeys = listOf("configApply", "lock"),
+            deviceKeys = { listOf("organization", "lock") },
+            buildInfo = BuildInfo(sdkInt = 34, release = "14", manufacturer = "Test", model = "Unit"),
+        )
+        assertEquals(listOf("configApply", "lock", "organization"), dynamic.collect("dev-4").capabilities.device)
     }
 }

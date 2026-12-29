@@ -20,3 +20,9 @@ dependencies {
 
     testImplementation(libs.junit)
 }
+
+tasks.withType<Test> {
+    inputs.file(rootProject.file("../proto/config-sections.json"))
+    inputs.file(rootProject.file("../proto/vectors/daily-time-window.json"))
+    inputs.file(rootProject.file("../proto/vectors/system-settings.json"))
+}

@@ -257,6 +257,14 @@ const STATES = [
     },
   },
   { name: 'config-editor', route: '/configurations/4' },
+  {
+    name: 'config-editor-legacy',
+    route: '/configurations/5',
+    setup: async (p) => {
+      await click(p, 'button', 'Show settings');
+      await p.locator('.v2-cfged-hw__body .v2-cfged-hw__replaced-link').first().waitFor({ timeout: 5000 });
+    },
+  },
   // The kiosk background image (#193): the image's facts, the focal point picker (focused) and the preview (open by
   // default) as a phone; the preview as a landscape tablet; and the uploaded-images dialog.
   {
@@ -298,7 +306,7 @@ const STATES = [
     name: 'config-editor-dirty',
     route: '/configurations/4',
     setup: async (p) => {
-      await p.getByRole('radiogroup', { name: 'Bluetooth' }).getByRole('radio', { name: 'Block' }).click();
+      await p.getByRole('radiogroup', { name: 'Bluetooth', exact: true }).getByRole('radio', { name: 'Block' }).click();
       await p.getByRole('region', { name: 'Unsaved changes' }).waitFor({ timeout: 5000 });
     },
   },
@@ -312,7 +320,7 @@ const STATES = [
     route: '/configurations/4',
     mobile: false,
     setup: async (p) => {
-      await p.getByRole('radiogroup', { name: 'Bluetooth' }).getByRole('radio', { name: 'Block' }).click();
+      await p.getByRole('radiogroup', { name: 'Bluetooth', exact: true }).getByRole('radio', { name: 'Block' }).click();
       await p.getByRole('region', { name: 'Unsaved changes' }).waitFor({ timeout: 5000 });
       await p.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: /Devices/ }).click();
       await p.locator(DIALOG).first().waitFor({ timeout: 5000 });
@@ -338,6 +346,7 @@ const STATES = [
   // ---- enroll ----
   { name: 'enroll', route: '/enroll' },
   { name: 'enroll-token', route: '/enroll', setup: (p) => click(p, 'tab', 'Token') },
+  { name: 'enroll-adb', route: '/enroll', setup: (p) => click(p, 'tab', 'ADB') },
   { name: 'enroll-fullscreen', route: '/enroll', setup: (p) => click(p, 'button', 'Full screen') },
   {
     // Devices enrolled while the page is open, one in each state (#188): setting up, online, silent, offline.
