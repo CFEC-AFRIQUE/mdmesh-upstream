@@ -7,6 +7,8 @@
 # Un écart de workflow est signalé sans bloquer : il se reprend par une demande de fusion.
 set -euo pipefail
 AMONT=${AMONT:-https://github.com/MDMesh-app/MDMesh.git} W=.github/workflows
+# Sans dépôt nommé, `gh` choisit le lien « upstream » ajouté plus bas : il lirait les versions de l'amont et n'en publierait aucune ici.
+export GH_REPO=${GITHUB_REPOSITORY:?}
 
 git config user.name cfec-sync-bot
 git config user.email cfec-sync-bot@users.noreply.github.com
@@ -57,6 +59,11 @@ for t in $(git tag -l 'v[0-9]*' --sort=v:refname); do
     echo "::warning::Étiquette $t non copiée : elle contient des workflows que ce jeton ne peut pas pousser."
     continue
   fi
-  grep -qxF "$t" <<<"$publiees" || gh release create "$t" --verify-tag --title "$t" --notes "Repris de MDMesh-app/MDMesh."
+  essai=(); [[ $t != *-* ]] || essai=(--prerelease) # une version candidate n'est jamais « la dernière »
+  grep -qxF "$t" <<<"$publiees" || gh release create "$t" --verify-tag --title "$t" --notes "Repris de MDMesh-app/MDMesh." "${essai[@]}"
 done
+if ! gh release view --json tagName --jq .tagName; then
+  echo "::error::Aucune version publiée dans $GH_REPO : t2-native ne peut pas démarrer."
+  code=1
+fi
 exit $code
